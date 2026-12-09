@@ -486,11 +486,6 @@ GRANT_ERRORS: list[ErrorCase] = [
         "data",
     ),
     (
-        with_grants("  - button: example\n    name: A\n    service: rest_command.a\n    data: {when: 2020-01-01}\n"),
-        "grants[0] (button example)",
-        "data",
-    ),
-    (
         with_grants("  - button: example\n    name: A\n    service: rest_command.a\n    data: {x: .inf}\n"),
         "grants[0] (button example)",
         "non-finite",
@@ -520,7 +515,7 @@ GRANT_ERRORS: list[ErrorCase] = [
         "file",
         "duplicate key 'mode'",
     ),
-    (HEADER + "grants: !!python/object/apply:os.system ['true']\n", "file", "invalid YAML"),
+    (HEADER + "grants: !!python/object/apply:os.system ['true']\n", "file", "explicit tag"),
 ]
 """Every way a satellite file can be invalid: (content, entry fragment, reason fragment)."""
 
@@ -834,7 +829,6 @@ def test_directory_loads_sorted_with_global(tmp_path: Path) -> None:
     shutil.copy(DATA / "example_global.yaml", tmp_path / "global.yaml")
     (tmp_path / "b.yml").write_text(HEADER.replace("example", "second") + "grants: []\n", encoding="utf-8")
     shutil.copy(DATA / "example_satellite.yaml", tmp_path / "a.yaml")
-    (tmp_path / "notes.txt").write_text("ignored", encoding="utf-8")
     nested = tmp_path / "nested"
     nested.mkdir()
     (nested / "c.yaml").write_text("not even yaml: [", encoding="utf-8")
@@ -1015,3 +1009,272 @@ def test_blocked_entities_stay_possible_in_read_mode(tmp_path: Path) -> None:
     )
     (tmp_path / "example.yaml").write_text(with_grants(grants), encoding="utf-8")
     assert len(load_config_dir(tmp_path).satellites[0].grants) == 3
+
+
+# ---- configuration directory (G2) -----------------------------------------------------------------------------------
+
+SATELLITE_TEXT = HEADER + "grants: []\n"
+"""A valid satellite file."""
+
+
+def config_dir_error(directory: Path) -> GrantFileError:
+    """Load a directory that must be rejected.
+
+    Args:
+        directory: The configuration directory.
+
+    Returns:
+        The raised error.
+
+    Raises:
+        AssertionError: If loading succeeds.
+    """
+    with pytest.raises(GrantFileError) as caught:
+        load_config_dir(directory)
+    return caught.value
+
+
+def test_global_file_that_is_a_directory_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (tmp_path / "global.yaml").mkdir()
+    error = config_dir_error(tmp_path)
+    assert error.path == tmp_path / "global.yaml" and "not a regular file" in error.reason
+
+
+def test_dangling_global_symlink_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (tmp_path / "global.yaml").symlink_to(tmp_path / "missing.yaml")
+    error = config_dir_error(tmp_path)
+    assert error.path == tmp_path / "global.yaml" and "cannot read file" in error.reason
+
+
+@pytest.mark.parametrize("name", ["Global.yaml", "GLOBAL.YAML", "global.YAML", "global.yml", "Global.yml"])
+def test_misnamed_global_file_is_rejected(tmp_path: Path, name: str) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (tmp_path / name).write_text("blocked_domains: [light]\n", encoding="utf-8")
+    error = config_dir_error(tmp_path)
+    assert error.path == tmp_path / name and "misnamed global file" in error.reason
+
+
+@pytest.mark.parametrize("name", ["b.YAML", "b.Yml", "b.yml"])
+def test_satellite_suffix_is_case_insensitive(tmp_path: Path, name: str) -> None:
+    (tmp_path / name).write_text(SATELLITE_TEXT, encoding="utf-8")
+    assert [s.satellite for s in load_config_dir(tmp_path).satellites] == ["example"]
+
+
+@pytest.mark.parametrize("name", ["b.yaml.bak", "b.yaml~", "notes.txt", "b"])
+def test_foreign_file_is_rejected_not_skipped(tmp_path: Path, name: str) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (tmp_path / name).write_text(SATELLITE_TEXT, encoding="utf-8")
+    error = config_dir_error(tmp_path)
+    assert error.path == tmp_path / name and "not a configuration file" in error.reason
+
+
+def test_dangling_satellite_symlink_and_yaml_directory_are_errors(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (tmp_path / "b.yaml").symlink_to(tmp_path / "missing.yaml")
+    assert config_dir_error(tmp_path).path == tmp_path / "b.yaml"
+    (tmp_path / "b.yaml").unlink()
+    (tmp_path / "c.yaml").mkdir()
+    assert config_dir_error(tmp_path).path == tmp_path / "c.yaml"
+
+
+def test_hidden_entries_and_plain_subdirectories_are_ignored(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (tmp_path / ".hidden.yaml").write_text("not: [valid", encoding="utf-8")
+    (tmp_path / ".gitkeep").write_text("", encoding="utf-8")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "c.yaml").write_text("not even yaml: [", encoding="utf-8")
+    assert [s.satellite for s in load_config_dir(tmp_path).satellites] == ["example"]
+
+
+def test_mounted_configmap_layout_loads(tmp_path: Path) -> None:
+    """A ConfigMap mount: visible names are links into ``..data``, which links to a timestamp directory."""
+    stamp = tmp_path / "..2026_01_01_00_00_00.123456"
+    stamp.mkdir()
+    (stamp / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (stamp / "global.yaml").write_text("guarded_label: example_guarded\n", encoding="utf-8")
+    (tmp_path / "..data").symlink_to(stamp.name)
+    (tmp_path / "a.yaml").symlink_to("..data/a.yaml")
+    (tmp_path / "global.yaml").symlink_to("..data/global.yaml")
+    config = load_config_dir(tmp_path)
+    assert [s.satellite for s in config.satellites] == ["example"]
+    assert config.global_config.guarded_label == "example_guarded"
+
+
+def test_directory_without_satellites_is_allowed_only_on_request(tmp_path: Path) -> None:
+    (tmp_path / "global.yaml").write_text("guarded_label: example_guarded\n", encoding="utf-8")
+    assert config_dir_error(tmp_path).entry == "directory"
+    assert load_config_dir(tmp_path, allow_no_satellites=True).satellites == ()
+
+
+# ---- file content (G4, G8, G9) --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (
+            with_grants("  - &a {entity: light.example_ceiling}\n"),
+            "anchors and aliases are not supported",
+        ),
+        (
+            with_grants(
+                "  - entity: light.example_ceiling\n    mode: &m control\n  - entity: light.example_o\n    mode: *m\n"
+            ),
+            "anchors and aliases are not supported",
+        ),
+        (HEADER + "grants: &a [*a]\n", "anchors and aliases are not supported"),
+        (
+            HEADER + "x: &a [*a, *a]\ngrants: []\n",
+            "anchors and aliases are not supported",
+        ),
+        (
+            with_grants("  - entity: light.example_ceiling\n    <<: {mode: read}\n    mode: control\n"),
+            "merge keys",
+        ),
+        (
+            with_grants(
+                "  - button: example\n    name: A\n    service: rest_command.a\n    data: {<<: {x: 1}, x: 2}\n"
+            ),
+            "merge keys",
+        ),
+        (with_grants("  - !!set {light.example_ceiling}\n"), "explicit tag"),
+        (HEADER + "grants: " + "[" * 100 + "]" * 100 + "\n", "nested deeper"),
+        (HEADER + "grants: " + "[" * 800 + "]" * 800 + "\n", "nested"),
+    ],
+)
+def test_yaml_features_that_hide_content_are_rejected(tmp_path: Path, content: str, reason: str) -> None:
+    error = grant_error(tmp_path, content)
+    assert reason in error.reason, str(error)
+
+
+def test_oversized_file_is_rejected_unparsed(tmp_path: Path) -> None:
+    padding = "# " + "x" * (1024 * 1024) + "\n"
+    error = grant_error(tmp_path, SATELLITE_TEXT + padding)
+    assert "larger than" in error.reason
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("010", "010"),
+        ("0x1f", "0x1f"),
+        ("0o17", "0o17"),
+        ("1:30", "1:30"),
+        ("1_0", "1_0"),
+        ("no", "no"),
+        ("yes", "yes"),
+        ("on", "on"),
+        ("off", "off"),
+        ("y", "y"),
+        ("2020-01-01", "2020-01-01"),
+        ("10", 10),
+        ("-3", -3),
+        ("1.5", 1.5),
+        ("1e3", 1000.0),
+        ("true", True),
+        ("False", False),
+        ("null", None),
+        ("~", None),
+    ],
+)
+def test_data_scalars_follow_the_yaml_12_core_schema(tmp_path: Path, text: str, expected: object) -> None:
+    path = tmp_path / "example.yaml"
+    path.write_text(
+        with_grants(f"  - button: example\n    name: A\n    service: rest_command.a\n    data: {{value: {text}}}\n"),
+        encoding="utf-8",
+    )
+    grant_obj = load_satellite(path).grants[0]
+    assert isinstance(grant_obj, ButtonGrant)
+    value = grant_obj.data["value"]
+    assert value == expected and type(value) is type(expected)
+
+
+def test_yaml_one_one_booleans_are_rejected_by_strict_fields(tmp_path: Path) -> None:
+    for tls in ("yes", "on", "'true'", "1"):
+        error = grant_error(
+            tmp_path, f"satellite: example\nbroker: {{host: broker.example.com, tls: {tls}}}\ngrants: []\n"
+        )
+        assert error.entry == "broker" and "tls" in error.reason
+
+
+# ---- strict types (G7) ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "satellite: 123\nbroker: {host: broker.example.com}\ngrants: []\n",
+        "satellite: true\nbroker: {host: broker.example.com}\ngrants: []\n",
+        "satellite: example\nbroker: {host: broker.example.com, port: '1883'}\ngrants: []\n",
+        "satellite: example\nbroker: {host: 12345}\ngrants: []\n",
+        "satellite: example\nbroker: {host: broker.example.com, port: true}\ngrants: []\n",
+        "satellite: example\nbroker: {host: broker.example.com}\nrate_limit: {count: '5', seconds: 60}\ngrants: []\n",
+        "satellite: example\nbroker: {host: broker.example.com}\nrate_limit: {count: 5.0, seconds: 60}\ngrants: []\n",
+        "satellite: example\nbroker: {host: broker.example.com}\nrate_limit: {count: true, seconds: 60}\ngrants: []\n",
+        with_grants("  - entity: light.example_ceiling\n    name: 123\n"),
+        with_grants("  - entity: light.example_ceiling\n    name: true\n"),
+        with_grants("  - entity: light.example_ceiling\n    device: 7\n"),
+        with_grants("  - entity: select.example_mode\n    mode: control\n    options: [1, 2]\n"),
+        with_grants("  - entity: 12\n"),
+    ],
+)
+def test_fields_do_not_coerce_operator_input(tmp_path: Path, content: str) -> None:
+    error = grant_error(tmp_path, content)
+    assert error.reason
+
+
+def test_tls_decides_the_default_port_only_as_a_real_boolean() -> None:
+    assert Broker.model_validate({"host": "broker.example.com", "tls": True}).port == 8883
+    for tls in ("true", 1, "yes"):
+        with pytest.raises(ValidationError):
+            Broker.model_validate({"host": "broker.example.com", "tls": tls})
+
+
+# ---- topic validity (G5) --------------------------------------------------------------------------------------------
+
+
+def test_long_topic_prefix_is_a_grant_file_error_naming_the_satellite_file(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT, encoding="utf-8")
+    (tmp_path / "global.yaml").write_text(f"topic_prefix: {'p' * 200}\n", encoding="utf-8")
+    error = config_dir_error(tmp_path)
+    assert error.path == tmp_path / "a.yaml" and "topic root" in error.reason and "global.yaml" in error.reason
+
+
+def test_long_satellite_name_is_a_grant_file_error(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(SATELLITE_TEXT.replace("example", "s" * 200), encoding="utf-8")
+    assert "topic root" in config_dir_error(tmp_path).reason
+
+
+def test_overlong_grant_id_and_button_key_are_errors(tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(with_grants(f"  - entity: light.{'a' * 80}\n"), encoding="utf-8")
+    error = config_dir_error(tmp_path)
+    assert "longer than 64" in error.reason and "light." in error.entry
+    (tmp_path / "a.yaml").write_text(
+        with_grants(f"  - button: {'b' * 70}\n    name: A\n    service: rest_command.a\n"), encoding="utf-8"
+    )
+    assert "longer than 64" in config_dir_error(tmp_path).reason
+    (tmp_path / "a.yaml").write_text(
+        with_grants(
+            f"  - entity: remote.example_hub\n    mode: control\n    buttons:\n      {'k' * 70}: {{command: X}}\n"
+        ),
+        encoding="utf-8",
+    )
+    assert "longer than 64" in config_dir_error(tmp_path).reason
+
+
+def test_long_but_valid_identifiers_stay_within_the_topic_limit(tmp_path: Path) -> None:
+    (tmp_path / "global.yaml").write_text(f"topic_prefix: {'p' * 60}\n", encoding="utf-8")
+    text = SATELLITE_TEXT.replace("example", "s" * 60).replace("grants: []", f"grants:\n  - entity: light.{'a' * 58}")
+    (tmp_path / "a.yaml").write_text(text, encoding="utf-8")
+    assert load_config_dir(tmp_path).satellites
+
+
+# ---- blocks (G3) ----------------------------------------------------------------------------------------------------
+
+
+def test_blocking_a_service_a_free_button_could_call_stays_valid(tmp_path: Path) -> None:
+    path = tmp_path / "global.yaml"
+    path.write_text("blocked_services: [light.toggle, lihgt.turn_on]\n", encoding="utf-8")
+    assert load_global(path).blocks_service("light.toggle")

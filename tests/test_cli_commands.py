@@ -24,7 +24,10 @@ from hasplitbridge.registry import MainInstanceData
 from hasplitbridge.registry import Registries
 from hasplitbridge.satellite_yaml import render_package
 from hasplitbridge.settings import Settings
+from hasplitbridge.textgen import InputError
+from hasplitbridge.textgen import acl_output
 from hasplitbridge.textgen import offline_plan
+from hasplitbridge.textgen import satellite_yaml_output
 from tests.mapping_fixtures import snap
 
 DATA = Path(__file__).parent / "data"
@@ -566,3 +569,119 @@ def test_the_hook_reads_the_main_instance_through_the_read_only_reader(
     result = runner.invoke(app, ["check", "--config", str(tmp_path)])
     assert result.exit_code == 0, result.stderr
     assert len(calls) == 1
+
+
+# ---- findings of the configuration review (G1, G5, G5b) --------------------------------------------------------------
+
+
+def test_check_reports_an_unknown_guarded_label_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(tmp_path, "global.yaml", "guarded_label: gate opner\n")
+    write(tmp_path, "example.yaml", satellite_file("light.example_ceiling"))
+    write(
+        tmp_path,
+        "second.yaml",
+        satellite_file("light.example_ceiling").replace("satellite: example", "satellite: second"),
+    )
+    unknown = view(CLEAN)
+    install(monkeypatch, MainInstanceView(unknown.snapshots, {}, {}, {}, guarded_label_known=False))
+    result = runner.invoke(app, ["check", "--config", str(tmp_path)])
+    assert result.exit_code == 1
+    assert result.stdout.count("guarded_label_unknown") == 1
+    assert result.stdout.startswith("global configuration: 1 problem, 0 notices")
+    install(monkeypatch, unknown)
+    assert runner.invoke(app, ["check", "--config", str(tmp_path)]).exit_code == 0
+
+
+def test_check_json_carries_global_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(tmp_path, "global.yaml", "blocked_domains: [lihgt]\n")
+    write(tmp_path, "example.yaml", satellite_file("light.example_ceiling"))
+    install(monkeypatch, view(CLEAN))
+    result = runner.invoke(app, ["check", "--config", str(tmp_path), "--json"])
+    assert result.exit_code == 0
+    finding = json.loads(result.stdout)["findings"][0]
+    assert (finding["satellite"], finding["code"], finding["entity"]) == ("(global)", "block_matches_nothing", "lihgt")
+
+
+def test_check_help_lists_the_new_finding_codes() -> None:
+    result = runner.invoke(app, ["check", "--help"], terminal_width=2000)
+    for code in ("guarded_label_unknown", "block_matches_nothing", "cover_class_unknown", "cover_position_reaches_end"):
+        assert code in result.stdout.replace("\n", " ")
+
+
+COLLIDING_REMOTES = """\
+satellite: example
+broker: {host: broker.example.com}
+grants:
+  - entity: remote.example_hub
+    mode: control
+    buttons:
+      button_a: {command: A}
+  - entity: remote.example_hub_button
+    mode: control
+    buttons:
+      a: {command: B}
+"""
+"""Two remotes whose button entities get the same discovery topic."""
+
+COLLIDING_NAMES = """\
+satellite: example
+broker: {host: broker.example.com}
+grants:
+  - entity: media_player.example_tv
+    mode: control
+    parts: [power]
+  - entity: switch.example_tv_power
+    mode: control
+"""
+"""A media player power part and a switch that get the same default entity id."""
+
+
+@pytest.mark.parametrize("command", ["check", "acl", "satellite-yaml", "run"])
+def test_colliding_discovery_topics_are_a_clean_error_in_every_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    write(tmp_path, "example.yaml", COLLIDING_REMOTES)
+    forbid_loader(monkeypatch)
+    result = runner.invoke(app, [command, "--config", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "example.yaml" in result.stderr and "satellite example" in result.stderr
+    assert "discovery topic" in result.stderr and "Traceback" not in result.output
+
+
+def test_colliding_default_entity_ids_are_a_clean_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(tmp_path, "example.yaml", COLLIDING_NAMES)
+    forbid_loader(monkeypatch)
+    result = runner.invoke(app, ["satellite-yaml", "--config", str(tmp_path)])
+    assert result.exit_code == 1 and "default_entity_id" in result.stderr
+
+
+def test_topic_errors_in_the_text_generators_are_input_errors() -> None:
+    config = load_config_dir(CONFIG)
+    broken = config.model_copy(update={"global_config": GlobalConfig.model_construct(topic_prefix="X" * 300)})
+    with pytest.raises(InputError):
+        acl_output(broken, None)
+    with pytest.raises(InputError):
+        satellite_yaml_output(broken, None)
+
+
+def test_a_too_long_topic_prefix_is_a_clean_error_in_every_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, "global.yaml", f"topic_prefix: {'p' * 200}\n")
+    write(tmp_path, "example.yaml", satellite_file("light.example_ceiling"))
+    forbid_loader(monkeypatch)
+    for command in ("check", "acl", "satellite-yaml", "run"):
+        result = runner.invoke(app, [command, "--config", str(tmp_path)])
+        assert result.exit_code == 1 and "topic root" in result.stderr and "Traceback" not in result.output, command
+
+
+def test_suggest_uses_the_same_directory_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(tmp_path, "example.yaml", satellite_file("light.example_ceiling"))
+    write(tmp_path, "example.yaml.bak", "x")
+    forbid_loader(monkeypatch)
+    result = runner.invoke(app, ["suggest", "--config", str(tmp_path), "light.example_ceiling"])
+    assert result.exit_code == 1 and "not a configuration file" in result.stderr
+    (tmp_path / "example.yaml.bak").unlink()
+    (tmp_path / "global.yaml").mkdir()
+    result = runner.invoke(app, ["suggest", "--config", str(tmp_path), "light.example_ceiling"])
+    assert result.exit_code == 1 and "global.yaml" in result.stderr

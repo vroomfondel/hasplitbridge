@@ -22,6 +22,7 @@ from somestuff.hassstuff.client import JsonObject
 from somestuff.hassstuff.client import JsonValue as LibJsonValue
 
 from hasplitbridge.commands import ServiceCall
+from hasplitbridge.commands import render_text
 from hasplitbridge.grants import JsonValue
 from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.hamodel import TemperatureUnit
@@ -182,7 +183,7 @@ class HaLink:
         if handlers is None or not isinstance(data, dict):
             return
         entity_id = data.get("entity_id")
-        if not isinstance(entity_id, str):
+        if not isinstance(entity_id, str) or not handlers.wants_entity(entity_id):
             return
         new_state = data.get("new_state")
         if new_state is None:
@@ -208,7 +209,8 @@ class HaLink:
     def load(self) -> MainInstanceData:
         """Read all states, the registries and the temperature unit.
 
-        Malformed states are dropped with a warning.
+        Malformed states are dropped. One WARNING gives their number; the entity ids are logged only for entities the
+        installed handlers want (granted ones), never for the rest of the main instance (FR-1).
 
         Returns:
             The data.
@@ -223,12 +225,17 @@ class HaLink:
         except HassError as exc:
             raise self._error(exc) from exc
         states: list[EntitySnapshot] = []
+        malformed = 0
         for raw in raw_states:
             try:
                 states.append(EntitySnapshot.model_validate(raw))
             except ValidationError:
+                malformed += 1
                 entity_id = raw.get("entity_id")
-                logger.warning(f"malformed state of {entity_id if isinstance(entity_id, str) else 'an entity'} dropped")
+                if self._handlers is not None and isinstance(entity_id, str) and self._handlers.wants_entity(entity_id):
+                    logger.warning(f"malformed state of granted entity {render_text(entity_id)} dropped")
+        if malformed:
+            logger.warning(f"{malformed} malformed state(s) of the main instance dropped")
         return MainInstanceData(states=tuple(states), registries=registries, temperature_unit=self._unit(configuration))
 
     def _unit(self, configuration: JsonObject) -> TemperatureUnit:

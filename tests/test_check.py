@@ -37,6 +37,7 @@ def run(
     snapshot: EntitySnapshot | None,
     guard: GuardReason | None = None,
     global_config: GlobalConfig | None = None,
+    registry_classes: frozenset[str] = frozenset(),
 ) -> tuple[Finding, ...]:
     """Check one grant.
 
@@ -45,11 +46,12 @@ def run(
         snapshot: The entity state.
         guard: The guard classification.
         global_config: The global configuration.
+        registry_classes: Device classes of the entity registry entry.
 
     Returns:
         The findings.
     """
-    return check_grant("example", entity_grant, global_config or GlobalConfig(), snapshot, guard)
+    return check_grant("example", entity_grant, global_config or GlobalConfig(), snapshot, guard, registry_classes)
 
 
 def codes(findings: tuple[Finding, ...]) -> list[FindingCode]:
@@ -78,6 +80,11 @@ def test_every_code_has_a_severity() -> None:
         FindingCode.guarded_controllable,
         FindingCode.guarded_display_only,
         FindingCode.blocked_action_dropped,
+        FindingCode.block_matches_nothing,
+        FindingCode.free_button_service_domain,
+        FindingCode.free_button_target_unresolved,
+        FindingCode.cover_class_unknown,
+        FindingCode.cover_position_reaches_end,
     }
 
 
@@ -258,15 +265,15 @@ def test_limits_against_entity_range(
 
 def test_cover_position_needs_the_feature_bit() -> None:
     g = grant("cover.example_blind", actions=["set_position", "set_tilt_position"])
-    found = run(g, snap("cover.example_blind", "open", supported_features=15))
+    found = run(g, snap("cover.example_blind", "open", supported_features=15, device_class="blind"))
     assert codes(found) == [FindingCode.action_unsupported]
     assert "set_tilt_position" in found[0].message
-    assert run(g, snap("cover.example_blind", "open", supported_features=4 | 128 | 15)) == ()
+    assert run(g, snap("cover.example_blind", "open", supported_features=4 | 128 | 15, device_class="blind")) == ()
 
 
 def test_cover_without_reported_features_is_not_judged() -> None:
     g = grant("cover.example_blind", actions=["set_position"])
-    assert run(g, snap("cover.example_blind", "open")) == ()
+    assert run(g, snap("cover.example_blind", "open", device_class="blind")) == ()
 
 
 def test_light_color_modes_against_actions() -> None:
@@ -432,3 +439,203 @@ def test_untrusted_strings_are_escaped_in_messages() -> None:
     g = grant("select.example_mode", options=["bad\nline"])
     found = run(g, snap("select.example_mode", "eco", options=["eco"]))
     assert "\n" not in found[0].message and "\\x0a" in found[0].message
+
+
+# ---- whole-configuration findings and free buttons (G1, G3, G6) ------------------------------------------------------
+
+
+def config_with(global_config: GlobalConfig, *satellites: tuple[str, tuple[Grant, ...]]) -> BridgeConfig:
+    """Build a configuration with a given global part.
+
+    Args:
+        global_config: The global configuration.
+        *satellites: Pairs of satellite name and grants.
+
+    Returns:
+        The configuration.
+    """
+    return config(*satellites).model_copy(update={"global_config": global_config})
+
+
+def test_unknown_guarded_label_is_a_problem_once_per_configuration() -> None:
+    cfg = config_with(
+        GlobalConfig(guarded_label="gate opner"),
+        ("alpha", (grant("light.example_a"),)),
+        ("beta", (grant("light.example_b"),)),
+    )
+    snapshots = {"light.example_a": snap("light.example_a", "on"), "light.example_b": snap("light.example_b", "on")}
+    found = check_config(cfg, snapshots, {}, guarded_label_known=False)
+    assert [(f.satellite, f.code, f.severity) for f in found] == [
+        ("(global)", FindingCode.guarded_label_unknown, Severity.problem)
+    ]
+    assert found[0].entity == "gate opner" and exit_code(found, False) == 1
+    assert check_config(cfg, snapshots, {}, guarded_label_known=True) == ()
+    assert check_config(config_with(GlobalConfig(), ("alpha", ())), {}, {}, guarded_label_known=False) == ()
+
+
+def test_global_findings_appear_in_the_report() -> None:
+    cfg = config_with(GlobalConfig(guarded_label="gate opner"), ("alpha", ()))
+    text = render_report(check_config(cfg, {}, {}, guarded_label_known=False), ["alpha"])
+    lines = text.splitlines()
+    assert lines[0] == "global configuration: 1 problem, 0 notices"
+    assert "guarded_label_unknown" in lines[1] and "gate opner" in lines[1]
+    assert lines[2] == "satellite alpha: ok"
+
+
+def test_blocks_that_match_nothing_are_notices() -> None:
+    blocks = GlobalConfig(
+        blocked_domains=frozenset({"lihgt", "media_player", "rest_command"}),
+        blocked_services=frozenset({"light.turn_of", "light.turn_on", "cover.close_cover", "other.service"}),
+    )
+    cfg = config_with(
+        blocks,
+        ("alpha", (grant("light.example_a"), grant("media_player.example_tv", parts=["power"]), button())),
+    )
+    found = [f for f in check_config(cfg, {}, {}) if f.code is FindingCode.block_matches_nothing]
+    assert [(f.entity, f.severity) for f in found] == [
+        ("lihgt", Severity.notice),
+        ("cover.close_cover", Severity.notice),
+        ("light.turn_of", Severity.notice),
+        ("other.service", Severity.notice),
+    ]
+    assert all(f.satellite == "(global)" and "informational" in f.message for f in found)
+
+
+def test_blocks_matching_a_free_button_service_or_default_action_are_fine() -> None:
+    blocks = GlobalConfig(blocked_domains=frozenset({"rest_command"}), blocked_services=frozenset({"light.turn_off"}))
+    cfg = config_with(blocks, ("alpha", (grant("light.example_a"), button())))
+    assert [f for f in check_config(cfg, {}, {}) if f.code is FindingCode.block_matches_nothing] == []
+
+
+def test_free_button_on_a_guarded_entity_is_reported() -> None:
+    snaps = {"lock.example_door": snap("lock.example_door", "locked")}
+    guards: dict[str, GuardReason | None] = {"lock.example_door": GuardReason.lock_domain}
+    cfg = config(("alpha", (button(service="homeassistant.toggle", data={"entity_id": "lock.example_door"}),)))
+    found = check_config(cfg, snaps, guards)
+    assert [(f.code, f.entity, f.grant) for f in found] == [
+        (FindingCode.guarded_controllable, "lock.example_door", "button_example_rest_action")
+    ]
+    assert "lock_domain" in found[0].message
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"entity_id": ["light.example_a", "lock.example_door"]},
+        {"entity_id": "light.example_a, LOCK.example_door"},
+        {"target": {"entity_id": "lock.example_door"}},
+        {"target": {"entity_id": ["lock.example_door"]}, "level": 3},
+    ],
+)
+def test_free_button_target_forms_are_resolved(data: dict[str, RawJson]) -> None:
+    snaps = {e: snap(e, "on") for e in ("light.example_a", "lock.example_door")}
+    guards: dict[str, GuardReason | None] = {"lock.example_door": GuardReason.lock_domain, "light.example_a": None}
+    cfg = config(("alpha", (button(service="homeassistant.toggle", data=data),)))
+    found = check_config(cfg, snaps, guards)
+    assert [f.entity for f in found] == ["lock.example_door"]
+
+
+def test_free_button_guarded_by_label_on_an_unsupported_domain_is_found() -> None:
+    cfg = config(("alpha", (button(data={"entity_id": "valve.example_main"}),)))
+    snaps = {"valve.example_main": snap("valve.example_main", "closed")}
+    found = check_config(cfg, snaps, {"valve.example_main": GuardReason.label_on_entity})
+    assert [f.code for f in found] == [FindingCode.guarded_controllable]
+
+
+def test_free_button_with_a_missing_entity_is_a_problem() -> None:
+    cfg = config(("alpha", (button(data={"entity_id": "switch.example_gone"}),)))
+    found = check_config(cfg, {}, {})
+    assert [(f.code, f.severity, f.entity) for f in found] == [
+        (FindingCode.entity_missing, Severity.problem, "switch.example_gone")
+    ]
+
+
+@pytest.mark.parametrize("service", ["lock.unlock", "cover.open_cover"])
+def test_free_button_with_a_lock_or_cover_service_is_a_notice(service: str) -> None:
+    found = check_config(config(("alpha", (button(service=service, data={}),))), {}, {})
+    assert [(f.code, f.severity, f.entity) for f in found] == [
+        (FindingCode.free_button_service_domain, Severity.notice, service)
+    ]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"area_id": "example_area"},
+        {"device_id": "abc"},
+        {"label_id": "example_label"},
+        {"target": {"floor_id": "example_floor"}},
+        {"entity_id": "all"},
+        {"entity_id": "{{ states.lock }}"},
+    ],
+)
+def test_free_button_targets_that_cannot_be_resolved_are_notices(data: dict[str, RawJson]) -> None:
+    found = check_config(config(("alpha", (button(service="homeassistant.turn_off", data=data),))), {}, {})
+    assert [(f.code, f.severity) for f in found] == [(FindingCode.free_button_target_unresolved, Severity.notice)]
+
+
+def test_free_button_without_targets_has_no_finding() -> None:
+    assert check_config(config(("alpha", (button(),))), {}, {}) == ()
+
+
+# ---- covers (G10 and the position notice) -----------------------------------------------------------------------
+
+
+def test_controllable_cover_without_any_device_class_is_a_notice() -> None:
+    g = grant("cover.example_blind")
+    found = run(g, snap("cover.example_blind", "open"))
+    assert codes(found) == [FindingCode.cover_class_unknown]
+    assert found[0].severity is Severity.notice
+    assert run(g, snap("cover.example_blind", "open"), registry_classes=frozenset({"blind"})) == ()
+    assert run(g, snap("cover.example_blind", "open", device_class="blind")) == ()
+    assert run(grant("cover.example_blind", Mode.read), snap("cover.example_blind", "open")) == ()
+    assert codes(run(g, snap("cover.example_blind", "unavailable"))) == [FindingCode.entity_unavailable]
+
+
+def test_registry_device_class_reaches_check_through_the_configuration() -> None:
+    cfg = config(("alpha", (grant("cover.example_blind"),)))
+    snaps = {"cover.example_blind": snap("cover.example_blind", "open")}
+    assert [f.code for f in check_config(cfg, snaps, {})] == [FindingCode.cover_class_unknown]
+    assert check_config(cfg, snaps, {}, device_classes={"cover.example_blind": frozenset({"blind"})}) == ()
+
+
+def gate_snap(**attributes: RawJson) -> EntitySnapshot:
+    """Build the state of an example gate.
+
+    Args:
+        **attributes: Further attributes.
+
+    Returns:
+        The snapshot.
+    """
+    return snap("cover.example_gate", "closed", device_class="gate", supported_features=15, **attributes)
+
+
+def test_set_position_on_a_guarded_cover_without_close_and_open_is_a_notice() -> None:
+    g = grant("cover.example_gate", actions=["set_position"])
+    found = run(g, gate_snap(), GuardReason.cover_device_class)
+    reach = [f for f in found if f.code is FindingCode.cover_position_reaches_end]
+    assert len(reach) == 1 and reach[0].severity is Severity.notice
+    assert "closed (0) and open (100)" in reach[0].message
+
+
+def test_position_notice_depends_on_limits_and_on_granted_open_close() -> None:
+    guard = GuardReason.cover_device_class
+
+    def reaching(**fields: RawJson) -> list[str]:
+        found = run(grant("cover.example_gate", **fields), gate_snap(), guard)
+        return [f.message for f in found if f.code is FindingCode.cover_position_reaches_end]
+
+    assert reaching(actions=["set_position"], limits={"position": [10, 90]}) == []
+    assert "closed (0)" in reaching(actions=["set_position"], limits={"position": [0, 90]})[0]
+    assert "open (100)" in reaching(actions=["set_position"], limits={"position": [10, 100]})[0]
+    assert reaching(actions=["set_position", "close", "open"]) == []
+    assert "open (100)" in reaching(actions=["set_position", "close"])[0]
+    assert reaching(actions=["open", "close"]) == []
+    assert reaching(actions=["set_tilt_position"])[0].startswith("guarded entity")
+    # not a guarded cover: no notice
+    assert [
+        f
+        for f in run(grant("cover.example_gate", actions=["set_position"]), gate_snap(), None)
+        if f.code is FindingCode.cover_position_reaches_end
+    ] == []

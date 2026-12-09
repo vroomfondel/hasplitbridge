@@ -17,25 +17,80 @@ Main domain                           Satellite entity      State
 ``scene``                                                   activation, or ``unknown``)
 ====================================  ====================  ==========================================================
 
-The ``None`` payload resets a sensor or binary sensor to ``unknown`` (documentation reading).
+Unknown values (documentation reading, see ``docs/REQUIREMENTS.md``): the ``None`` payload resets a sensor to
+``unknown`` only where a numeric value is expected (``device_class``, ``state_class``, ``unit_of_measurement`` or
+``suggested_display_precision`` set); on a plain text sensor it would show the text ``None``, and on a ``device_class:
+enum`` sensor a payload outside ``options`` is an error. So a plain text sensor publishes the placeholder
+:data:`~hasplitbridge.mapping_common.PAYLOAD_UNKNOWN`, an enum sensor advertises that placeholder as one extra option
+and publishes it for an unknown or not offered state, and a payload is never empty (an empty payload is ignored by
+Home Assistant and means deletion for the runner). The binary sensor documents no reset and cannot show text, so it
+keeps ``None``.
 """
 
+from hasplitbridge.grants import Action
 from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping_common import PAYLOAD_RESET
+from hasplitbridge.mapping_common import PAYLOAD_UNKNOWN
 from hasplitbridge.mapping_common import Config
 from hasplitbridge.mapping_common import base_config
 from hasplitbridge.mapping_common import known_state
+from hasplitbridge.mapping_common import sendable
+from hasplitbridge.mapping_common import text_payload
+from hasplitbridge.mapping_limits import allowed_choices
 from hasplitbridge.mapping_simple import numeric_state
 from hasplitbridge.mapping_types import GrantPlan
 from hasplitbridge.mapping_types import Message
 from hasplitbridge.mapping_types import SatelliteEntity
 from hasplitbridge.mapping_types import StateChannel
-from hasplitbridge.payloads import MAX_TEXT_LENGTH
+from hasplitbridge.policy import AllowList
+from hasplitbridge.policy import effective_allow_list
 
 SENSOR_STATE_CLASSES: frozenset[str] = frozenset({"measurement", "measurement_angle", "total", "total_increasing"})
 """State classes of a sensor that are passed on."""
 
 _ENUM = "enum"
+
+
+def enum_options(options: tuple[str, ...]) -> tuple[str, ...]:
+    """Build the ``options`` of an enum sensor: the choices plus the placeholder for an unknown value.
+
+    Args:
+        options: The choices, already filtered.
+
+    Returns:
+        The choices without duplicates, then :data:`PAYLOAD_UNKNOWN` unless it is among them.
+    """
+    return tuple(dict.fromkeys((*options, PAYLOAD_UNKNOWN)))
+
+
+def _sensor_options(snapshot: EntitySnapshot) -> tuple[str, ...]:
+    """List the options of an enum sensor that can be advertised.
+
+    Args:
+        snapshot: The state.
+
+    Returns:
+        The entity's options that pass the shared choice predicate; empty unless the device class is ``enum``.
+    """
+    return sendable(snapshot.options) if snapshot.device_class == _ENUM else ()
+
+
+def _numeric_expected(snapshot: EntitySnapshot) -> bool:
+    """Tell whether the discovery of a granted sensor marks its value as numeric (the ``None`` reset applies).
+
+    Args:
+        snapshot: The state.
+
+    Returns:
+        True if a device class other than enum, a unit, a state class or a display precision is advertised.
+    """
+    device_class = snapshot.device_class
+    return (
+        (device_class is not None and device_class != _ENUM)
+        or snapshot.unit_of_measurement is not None
+        or snapshot.state_class in SENSOR_STATE_CLASSES
+        or snapshot.suggested_display_precision is not None
+    )
 
 
 def _with_state_topic(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
@@ -71,7 +126,8 @@ def sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntityS
     """Build the discovery payload of a granted sensor, 1:1.
 
     ``options`` is only sent for device class ``enum`` and then without unit and state class (the platform forbids the
-    combination).
+    combination), with the placeholder as one extra option. An enum sensor without any advertisable option is sent
+    without a device class.
 
     Args:
         plan: The grant plan.
@@ -84,12 +140,13 @@ def sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntityS
     config = _with_state_topic(plan, entity, snapshot)
     if snapshot is None:
         return config
-    device_class = snapshot.device_class
-    if device_class is not None:
-        config["device_class"] = device_class
-    if device_class == _ENUM and snapshot.options:
-        config["options"] = snapshot.options
+    options = _sensor_options(snapshot)
+    if options:
+        config["device_class"] = _ENUM
+        config["options"] = enum_options(options)
         return config
+    if snapshot.device_class is not None and snapshot.device_class != _ENUM:
+        config["device_class"] = snapshot.device_class
     if snapshot.unit_of_measurement is not None:
         config["unit_of_measurement"] = snapshot.unit_of_measurement
     if snapshot.state_class in SENSOR_STATE_CLASSES:
@@ -108,16 +165,18 @@ def sensor_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnap
         snapshot: An available state.
 
     Returns:
-        The state text (capped at 255 characters), or the reset payload for ``unknown`` and for an enum state that is
-        not one of the options.
+        For an enum sensor the state if it is one of the options, else the placeholder; for a numeric sensor the state
+        (capped at 255 characters) or the reset payload for ``unknown``; for a plain text sensor the state or the
+        placeholder. Never empty.
     """
     del entity
     state = known_state(snapshot)
-    if state is None:
-        return _state(plan, PAYLOAD_RESET)
-    if snapshot.device_class == _ENUM and snapshot.options and state not in snapshot.options:
-        return _state(plan, PAYLOAD_RESET)
-    return _state(plan, state[:MAX_TEXT_LENGTH])
+    options = _sensor_options(snapshot)
+    if options:
+        return _state(plan, state if state is not None and state in options else PAYLOAD_UNKNOWN)
+    if _numeric_expected(snapshot):
+        return _state(plan, PAYLOAD_RESET if not state else state)
+    return _state(plan, text_payload(state))
 
 
 def binary_sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
@@ -243,10 +302,27 @@ def number_sensor_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: Ent
         snapshot: An available state.
 
     Returns:
-        The number as plain text, or the reset payload.
+        The number as plain text; if the state is no number the reset payload for a sensor with a unit (a numeric
+        value is expected) and the placeholder for a sensor without one.
     """
     del entity
-    return _state(plan, numeric_state(snapshot))
+    reset = PAYLOAD_RESET if snapshot.unit_of_measurement is not None else PAYLOAD_UNKNOWN
+    return _state(plan, numeric_state(snapshot, reset))
+
+
+def _display_choices(plan: GrantPlan, snapshot: EntitySnapshot | None) -> tuple[tuple[str, ...], bool]:
+    """Find what the select sensor may show: the same allowed choices as the control path.
+
+    Args:
+        plan: The grant plan of a select grant.
+        snapshot: The state, if present.
+
+    Returns:
+        The allowed choices, and whether the grant restricts the options with a list of its own.
+    """
+    grant = plan.entity_grant
+    restricted = grant is not None and effective_allow_list(grant, AllowList.options) is not None
+    return allowed_choices(plan, snapshot, Action.select_option), restricted
 
 
 def select_sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
@@ -258,12 +334,14 @@ def select_sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: 
         snapshot: The state, if present.
 
     Returns:
-        The payload; device class ``enum`` with ``options`` when the entity's options are known.
+        The payload; device class ``enum`` with the allowed choices (the entity's options intersected with the grant's
+        ``options`` list) plus the placeholder, if there are any, else a plain text sensor.
     """
     config = _with_state_topic(plan, entity, snapshot)
-    if snapshot is not None and snapshot.options:
+    choices, _ = _display_choices(plan, snapshot)
+    if choices:
         config["device_class"] = _ENUM
-        config["options"] = snapshot.options
+        config["options"] = enum_options(choices)
     return config
 
 
@@ -276,13 +354,16 @@ def select_sensor_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: Ent
         snapshot: An available state.
 
     Returns:
-        The selected option, or the reset payload if it is not one of the entity's options.
+        The selected option if it is an allowed choice, else the placeholder. Without any choice the sensor is plain
+        text: the state, or the placeholder if the grant restricts the options (nothing may be shown) or the state
+        is unknown.
     """
     del entity
     state = known_state(snapshot)
-    if state is None or (snapshot.options and state not in snapshot.options):
-        return _state(plan, PAYLOAD_RESET)
-    return _state(plan, state[:MAX_TEXT_LENGTH])
+    choices, restricted = _display_choices(plan, snapshot)
+    if choices:
+        return _state(plan, state if state is not None and state in choices else PAYLOAD_UNKNOWN)
+    return _state(plan, PAYLOAD_UNKNOWN if restricted else text_payload(state))
 
 
 def text_sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
@@ -308,8 +389,7 @@ def text_sensor_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: Entit
         snapshot: An available state.
 
     Returns:
-        The state text capped at 255 characters, or the reset payload for ``unknown``.
+        The state text capped at 255 characters, or the placeholder for ``unknown`` and for an empty state.
     """
     del entity
-    state = known_state(snapshot)
-    return _state(plan, PAYLOAD_RESET if state is None else state[:MAX_TEXT_LENGTH])
+    return _state(plan, text_payload(known_state(snapshot)))

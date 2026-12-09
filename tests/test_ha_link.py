@@ -83,6 +83,25 @@ def make_link(server: FakeHomeAssistant, token: str = SECRET_TOKEN, collector: C
     return link
 
 
+def entity_filter_handlers(collector: Collector, wanted: frozenset[str]) -> MainLinkHandlers:
+    """Build collector handlers that only want some entities.
+
+    Args:
+        collector: The collector.
+        wanted: The entity ids of interest.
+
+    Returns:
+        The handlers.
+    """
+    base = collector.handlers()
+    return MainLinkHandlers(
+        on_state_changed=base.on_state_changed,
+        on_registry_changed=base.on_registry_changed,
+        on_disconnected=base.on_disconnected,
+        wants_entity=wanted.__contains__,
+    )
+
+
 def is_connected(link: HaLink) -> bool:
     return link.is_connected
 
@@ -260,3 +279,50 @@ def test_read_main_instance_is_read_only(server: FakeHomeAssistant, monkeypatch:
         "config/label_registry/list",
     }
     assert not any(thread.name == "hassstuff-reader" for thread in threading.enumerate())
+
+
+def test_l2_malformed_states_are_counted_and_only_granted_ids_are_named(
+    server: FakeHomeAssistant, logs: list[str]
+) -> None:
+    server.states = [*server.states, {"entity_id": "sensor.example_secret", "state": 5, "attributes": {}}]
+    link = make_link(server, collector=Collector())
+    link.set_handlers(entity_filter_handlers(Collector(), frozenset({"sensor.example_secret"})))
+    link.connect()
+    try:
+        link.load()
+    finally:
+        link.close()
+    text = "".join(logs)
+    assert "2 malformed state(s) of the main instance dropped" in text
+    assert "malformed state of granted entity sensor.example_secret dropped" in text
+    assert "BAD ID" not in text
+
+
+def test_l2_without_handlers_no_entity_id_reaches_the_log(server: FakeHomeAssistant, logs: list[str]) -> None:
+    link = make_link(server)
+    link.connect()
+    try:
+        link.load()
+    finally:
+        link.close()
+    text = "".join(logs)
+    assert "1 malformed state(s) of the main instance dropped" in text
+    assert "BAD ID" not in text
+
+
+def test_l2_state_events_of_other_entities_are_not_validated_or_reported(server: FakeHomeAssistant) -> None:
+    collector = Collector()
+    link = make_link(server)
+    link.set_handlers(entity_filter_handlers(collector, frozenset({"light.example_ceiling"})))
+    link.connect()
+    try:
+        link.subscribe()
+        assert server.wait_for_subscriptions(4)
+        server.push("state_changed", {"data": {"entity_id": "sensor.example_other", "new_state": {"state": 1}}})
+        server.push("state_changed", {"data": {"entity_id": "light.example_ceiling", "new_state": STATE}})
+        only = collector.states.get(timeout=5)
+        with pytest.raises(Empty):
+            collector.states.get(timeout=0.05)
+    finally:
+        link.close()
+    assert only.entity_id == "light.example_ceiling"

@@ -23,6 +23,7 @@ from hasplitbridge.mapping_common import base_config
 from hasplitbridge.mapping_common import known_state
 from hasplitbridge.mapping_limits import HA_COLOR_MODES_RGB
 from hasplitbridge.mapping_limits import kelvin_range
+from hasplitbridge.mapping_limits import usable_range
 from hasplitbridge.mapping_types import CommandChannel
 from hasplitbridge.mapping_types import GrantPlan
 from hasplitbridge.mapping_types import Message
@@ -63,7 +64,10 @@ def light_caps(plan: GrantPlan, snapshot: EntitySnapshot | None) -> LightCaps:
     """Intersect what the grant allows with what the main light supports.
 
     Any of ``hs``, ``xy``, ``rgb``, ``rgbw`` and ``rgbww`` on the main light counts as "supports rgb". Without a
-    snapshot nothing is known to be supported, so only ``onoff`` is offered.
+    snapshot nothing is known to be supported, so only ``onoff`` is offered. The ``color_temp`` mode is offered only if
+    the light supports it and its Kelvin range is bounded on both sides by the grant's limit or by the light's own
+    range with ``min < max`` (see :func:`~hasplitbridge.mapping_limits.kelvin_range`); otherwise no value could be
+    accepted and the mode is left out.
 
     Args:
         plan: The light grant plan.
@@ -78,10 +82,10 @@ def light_caps(plan: GrantPlan, snapshot: EntitySnapshot | None) -> LightCaps:
     rgb = Action.color in allowed and bool(main & HA_COLOR_MODES_RGB)
     kelvin: tuple[int, int] | None = None
     if Action.color_temp in allowed and "color_temp" in main:
-        span = kelvin_range(plan, snapshot)
+        span = usable_range(kelvin_range(plan, snapshot))
         if span is not None:
             kelvin = (math.ceil(span[0]), math.floor(span[1]))
-            if kelvin[0] > kelvin[1]:
+            if kelvin[0] >= kelvin[1]:
                 kelvin = None
     modes = tuple(mode for mode, offered in (("rgb", rgb), ("color_temp", kelvin is not None)) if offered)
     if modes:

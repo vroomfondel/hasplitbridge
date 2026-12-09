@@ -13,6 +13,7 @@ device per entity and is left to decomposed grants that have a device of their o
 
 import re
 import unicodedata
+from collections.abc import Iterable
 
 from hasplitbridge.grants import JsonValue
 from hasplitbridge.hamodel import STATE_UNAVAILABLE
@@ -21,6 +22,7 @@ from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping_types import GrantPlan
 from hasplitbridge.mapping_types import SatelliteEntity
 from hasplitbridge.mapping_types import StateChannel
+from hasplitbridge.payloads import is_valid_string
 from hasplitbridge.topics import PAYLOAD_OFFLINE
 from hasplitbridge.topics import PAYLOAD_ONLINE
 
@@ -28,7 +30,16 @@ ORIGIN_NAME = "hasplitbridge"
 """Value of ``origin.name`` and of the device manufacturer."""
 
 PAYLOAD_RESET = "None"
-"""Payload that resets the state of an MQTT entity to ``unknown`` (documented for the platforms that use it)."""
+"""Payload that resets the state of an MQTT entity to ``unknown``.
+
+Used only where the platform documentation names it: switch, select, cover state, fan state and percentage, lock,
+number, climate (mode, action, temperatures, fan and preset mode) and numeric sensors. A plain text sensor and an enum
+sensor would show or reject the literal ``None``, so they use :data:`PAYLOAD_UNKNOWN`. The binary sensor documents no
+reset at all; it uses this payload because it cannot show text.
+"""
+
+PAYLOAD_UNKNOWN = "unknown"
+"""Fixed placeholder of a text sensor whose value is unknown, empty or not offered; also the extra enum option."""
 
 MAX_NAME_LENGTH = 255
 """Longest name sent to the satellite, in characters."""
@@ -48,6 +59,33 @@ def slug(text: str) -> str:
     """
     ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
     return re.sub(r"[^a-z0-9]+", "_", ascii_text.lower()).strip("_") or "device"
+
+
+def text_payload(text: str | None) -> str:
+    """Build the payload of a plain text sensor: the text capped at 255 characters, never empty.
+
+    An empty MQTT payload is deletion of the retained topic for the runner and ignored by Home Assistant, so an empty
+    or missing text becomes the placeholder.
+
+    Args:
+        text: The text, or None if there is none.
+
+    Returns:
+        The text (at most :data:`MAX_NAME_LENGTH` characters), or :data:`PAYLOAD_UNKNOWN` if it is None or empty.
+    """
+    return PAYLOAD_UNKNOWN if not text else text[:MAX_NAME_LENGTH]
+
+
+def sendable(items: Iterable[str]) -> tuple[str, ...]:
+    """Keep the strings a satellite could send as a choice (the predicate of :func:`payloads.parse_string`).
+
+    Args:
+        items: Options, modes, sources or activities.
+
+    Returns:
+        The strings that are printable and 1 to 255 characters long, in order, without duplicates.
+    """
+    return tuple(dict.fromkeys(item for item in items if is_valid_string(item)))
 
 
 def clean_text(text: str) -> str:

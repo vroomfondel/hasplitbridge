@@ -33,3 +33,20 @@ def test_view_from_data_carries_states_guards_and_areas() -> None:
     assert view.entity_areas == {"lock.example_door": "area_1", "switch.example_relay": "area_1"}
     assert view.area_names == {"area_1": "Example Room"}
     assert view_from_data(data, None).guards["switch.example_relay"] is None
+
+
+def test_view_reports_an_unknown_guarded_label_and_registry_device_classes() -> None:
+    data = MainInstanceData(
+        states=(snap("cover.example_gate", "closed"),),
+        registries=Registries(
+            entities=(EntityRegistryItem(entity_id="cover.example_gate", original_device_class="gate"),),
+            labels=(LabelRegistryItem(label_id="label_1", name="Example Guarded"),),
+        ),
+        temperature_unit=TemperatureUnit.celsius,
+    )
+    assert view_from_data(data, "example guarded ").guarded_label_known
+    assert view_from_data(data, None).guarded_label_known
+    assert not view_from_data(data, "example_gaurded").guarded_label_known
+    view = view_from_data(data, None)
+    assert view.device_classes == {"cover.example_gate": frozenset({"gate"})}
+    assert view.guards["cover.example_gate"] is GuardReason.cover_device_class

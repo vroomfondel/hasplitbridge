@@ -46,6 +46,8 @@ from hasplitbridge.mapping_common import Config
 from hasplitbridge.mapping_common import base_config
 from hasplitbridge.mapping_common import clean_text
 from hasplitbridge.mapping_common import known_state
+from hasplitbridge.mapping_common import sendable
+from hasplitbridge.mapping_common import text_payload
 from hasplitbridge.mapping_limits import Range
 from hasplitbridge.mapping_limits import format_number
 from hasplitbridge.mapping_limits import intersect
@@ -59,7 +61,6 @@ from hasplitbridge.mapping_types import PayloadKind
 from hasplitbridge.mapping_types import PlanContext
 from hasplitbridge.mapping_types import SatelliteEntity
 from hasplitbridge.mapping_types import StateChannel
-from hasplitbridge.payloads import MAX_TEXT_LENGTH
 from hasplitbridge.policy import GuardReason
 from hasplitbridge.policy import effective_limit
 from hasplitbridge.policy import effective_media_parts
@@ -231,7 +232,8 @@ def volume_range(plan: GrantPlan) -> Range | None:
 def source_options(plan: GrantPlan, snapshot: EntitySnapshot | None) -> tuple[str, ...]:
     """List the accepted sources: the grant's list (its order) intersected with the entity's ``source_list``.
 
-    Without a snapshot the grant's list is all that is known; an entity that offers nothing accepts nothing.
+    Without a snapshot the grant's list is all that is known; an entity that offers nothing accepts nothing. Only
+    strings a satellite could send (printable, 1 to 255 characters) are listed.
 
     Args:
         plan: Plan of a media player grant.
@@ -241,7 +243,7 @@ def source_options(plan: GrantPlan, snapshot: EntitySnapshot | None) -> tuple[st
         The accepted sources, possibly empty.
     """
     grant = plan.entity_grant
-    allowed = () if grant is None or grant.sources is None else grant.sources
+    allowed = sendable(() if grant is None or grant.sources is None else grant.sources)
     if snapshot is None:
         return allowed
     offered = frozenset(snapshot.source_list)
@@ -360,6 +362,21 @@ def no_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot
     return ()
 
 
+def _display_range(bounds: Range | None) -> Range:
+    """Turn the accepted volume range into a ``min < max`` pair for the satellite.
+
+    Args:
+        bounds: The accepted range, None if empty (not reachable: a grant limit lies inside 0 to 1).
+
+    Returns:
+        The range itself, or for an empty or single-point range a pair of width :data:`VOLUME_STEP` that contains it.
+    """
+    if bounds is not None and bounds[0] < bounds[1]:
+        return bounds
+    low = VOLUME_RANGE[0] if bounds is None else bounds[0]
+    return (low, low + VOLUME_STEP) if low + VOLUME_STEP <= VOLUME_RANGE[1] else (low - VOLUME_STEP, low)
+
+
 def volume_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
     """Build the discovery payload of the volume number: ``min``/``max`` are the narrowed range, ``step`` is 0.01.
 
@@ -369,12 +386,13 @@ def volume_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntityS
         snapshot: The state, if present.
 
     Returns:
-        The payload; an empty range is shown as ``0``..``0``.
+        The payload. Home Assistant requires ``min < max``: a grant limit that is a single point (the only accepted
+        level) is shown as that level and the next step towards the middle of 0 to 1, which the bridge still rejects.
     """
     config = _config(plan, entity, snapshot, StateChannel.volume)
-    bounds = volume_range(plan)
-    config["min"] = 0 if bounds is None else whole(bounds[0])
-    config["max"] = 0 if bounds is None else whole(bounds[1])
+    low, high = _display_range(volume_range(plan))
+    config["min"] = whole(low)
+    config["max"] = whole(high)
     config["step"] = VOLUME_STEP
     return _with_command(config, plan, entity)
 
@@ -488,11 +506,11 @@ def title_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnaps
         snapshot: An available state.
 
     Returns:
-        ``media_title`` capped at 255 characters, or the reset payload if there is none.
+        ``media_title`` capped at 255 characters, or the placeholder if there is none (a text sensor: ``None`` would be
+        shown as text).
     """
     del entity
-    title = snapshot.media_title
-    return _message(plan, StateChannel.title, PAYLOAD_RESET if title is None else title[:MAX_TEXT_LENGTH])
+    return _message(plan, StateChannel.title, text_payload(snapshot.media_title))
 
 
 def state_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
@@ -518,8 +536,8 @@ def state_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnaps
         snapshot: An available state.
 
     Returns:
-        The state text of the main entity capped at 255 characters, or the reset payload for ``unknown``.
+        The state text of the main entity capped at 255 characters, or the placeholder for ``unknown`` and for an empty
+        state.
     """
     del entity
-    state = known_state(snapshot)
-    return _message(plan, StateChannel.state, PAYLOAD_RESET if state is None else state[:MAX_TEXT_LENGTH])
+    return _message(plan, StateChannel.state, text_payload(known_state(snapshot)))

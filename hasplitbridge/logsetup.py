@@ -38,6 +38,59 @@ _SECRETS: tuple[str, ...] = ()
 _SECRETS_LOCK = threading.Lock()
 
 
+class LogBudget:
+    """Token bucket for log lines, thread-safe, with an injectable clock; it counts the lines it suppressed.
+
+    Attributes:
+        burst: Lines allowed at once.
+        per_second: Refill rate in lines per second.
+    """
+
+    def __init__(self, burst: int, per_second: float, clock: Callable[[], float]) -> None:
+        """Create a full bucket.
+
+        Args:
+            burst: Capacity of the bucket (at least 1).
+            per_second: Refill rate in lines per second.
+            clock: Monotonic seconds.
+        """
+        self.burst = max(1, burst)
+        self.per_second = per_second
+        self._clock = clock
+        self._tokens = float(self.burst)
+        self._last = clock()
+        self._suppressed = 0
+        self._lock = threading.Lock()
+
+    def allow(self) -> tuple[bool, int]:
+        """Ask for one line.
+
+        Returns:
+            ``(True, n)`` if the line may be written, ``n`` being the lines suppressed since the last allowed one;
+            ``(False, 0)`` if it is suppressed (and counted).
+        """
+        with self._lock:
+            now = self._clock()
+            self._tokens = min(float(self.burst), self._tokens + max(0.0, now - self._last) * self.per_second)
+            self._last = now
+            if self._tokens >= 1.0:
+                self._tokens -= 1.0
+                suppressed, self._suppressed = self._suppressed, 0
+                return True, suppressed
+            self._suppressed += 1
+            return False, 0
+
+    def take_suppressed(self) -> int:
+        """Return and reset the number of suppressed lines (for a final summary).
+
+        Returns:
+            The count.
+        """
+        with self._lock:
+            suppressed, self._suppressed = self._suppressed, 0
+            return suppressed
+
+
 def register_secrets(values: Iterable[str]) -> None:
     """Replace the set of secret values that :func:`redact` removes.
 
@@ -189,14 +242,16 @@ def command_message(fields: Mapping[str, str | None]) -> str:
     return "command " + " ".join(f"{key}={render_value(value)}" for key, value in fields.items())
 
 
-def log_command(record: CommandLogRecord) -> None:
+def log_command(record: CommandLogRecord, *, rejected_level: str = "WARNING") -> None:
     """Write the structured log line of one command (US-014, FR-16).
 
     The fields are bound as structured extras (visible in JSON mode) and rendered into a stable message. Rejected
-    commands log at WARNING, failed ones at ERROR, executed ones at INFO.
+    commands log at ``rejected_level`` (WARNING unless the caller rate-limits them), failed ones at ERROR, executed
+    ones at INFO.
 
     Args:
         record: The command record.
+        rejected_level: Level name for a rejected command.
     """
     fields = record.fields()
     bound = logger.bind(**{key: value for key, value in fields.items()})
@@ -206,4 +261,4 @@ def log_command(record: CommandLogRecord) -> None:
     elif record.result is Result.failed:
         bound.error(message)
     else:
-        bound.warning(message)
+        bound.log(rejected_level, message)

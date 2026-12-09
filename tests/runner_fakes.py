@@ -10,6 +10,7 @@ from pathlib import Path
 
 from hasplitbridge.backoff import BackoffPolicy
 from hasplitbridge.commands import ServiceCall
+from hasplitbridge.events import Event
 from hasplitbridge.grants import BridgeConfig
 from hasplitbridge.grants import Broker
 from hasplitbridge.grants import GlobalConfig
@@ -30,6 +31,7 @@ from hasplitbridge.registry import MainInstanceData
 from hasplitbridge.registry import Registries
 from hasplitbridge.runner import Clocks
 from hasplitbridge.runner import Runner
+from hasplitbridge.runner import RunnerOptions
 from hasplitbridge.topics import TopicRoot
 
 NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
@@ -281,6 +283,11 @@ class FakeBroker:
         publish_ok: Whether publishes are confirmed.
         echo: Whether every publish is echoed back as a live message on matching subscriptions.
         events: Order of lifecycle calls.
+        fail_next: Number of upcoming publishes that are not confirmed.
+        raise_on_publish: Whether publishing raises (a broken adapter).
+        fail_start: Whether :meth:`start` raises.
+        journal: Optional list shared between brokers that receives ``publish``/``stop`` entries in global order.
+        publish_attempts: Every call of :meth:`publish_retained`, confirmed or not.
     """
 
     root: TopicRoot
@@ -294,6 +301,11 @@ class FakeBroker:
     publish_ok: bool = True
     echo: bool = False
     events: list[str] = field(default_factory=list)
+    fail_next: int = 0
+    raise_on_publish: bool = False
+    fail_start: bool = False
+    journal: list[str] | None = None
+    publish_attempts: int = 0
 
     def set_handlers(self, handlers: BrokerHandlers) -> None:
         """Store the handlers.
@@ -312,7 +324,13 @@ class FakeBroker:
         self.subscriptions.append(topic_filter)
 
     def start(self) -> None:
-        """Mark as started."""
+        """Mark as started.
+
+        Raises:
+            RuntimeError: If a failure was scheduled.
+        """
+        if self.fail_start:
+            raise RuntimeError("cannot start")
         self.started = True
         self.events.append("start")
 
@@ -321,6 +339,8 @@ class FakeBroker:
         self.stopped = True
         self.connected = False
         self.events.append("stop")
+        if self.journal is not None:
+            self.journal.append(f"stop {self.root.name}")
 
     @property
     def is_connected(self) -> bool:
@@ -340,9 +360,20 @@ class FakeBroker:
 
         Returns:
             Whether it is confirmed.
+
+        Raises:
+            RuntimeError: If the broker is scheduled to break.
         """
+        self.publish_attempts += 1
+        if self.raise_on_publish:
+            raise RuntimeError("broken adapter")
+        if self.fail_next > 0:
+            self.fail_next -= 1
+            return False
         if not self.connected or not self.publish_ok:
             return False
+        if self.journal is not None:
+            self.journal.append(f"publish {self.root.name} {topic}")
         self.publishes.append((topic, payload))
         self.events.append(f"publish {topic}")
         if payload:
@@ -407,6 +438,7 @@ class Harness:
         brokers: The fake brokers by satellite name.
         waits: Every back-off wait the runner asked for.
         clock: One-element list holding the monotonic time.
+        scheduled: Every timer the runner asked for ``(delay, event)``, not yet fired.
     """
 
     runner: Runner
@@ -414,13 +446,27 @@ class Harness:
     brokers: dict[str, FakeBroker]
     waits: list[float]
     clock: list[float]
+    scheduled: list[tuple[float, Event]] = field(default_factory=list)
+
+    def fire(self) -> int:
+        """Fire every pending timer at once (nothing sleeps) and process the resulting events.
+
+        Returns:
+            The number of timers that were fired.
+        """
+        due, self.scheduled[:] = list(self.scheduled), []
+        for _, event in due:
+            self.runner.submit(event)
+        self.pump()
+        return len(due)
 
     def pump(self) -> None:
         """Process every queued event."""
         self.runner.process_pending()
 
     def boot(self, connect_brokers: bool = True) -> None:
-        """Connect the main instance and (optionally) every broker, processing all events in between."""
+        """Start the links, connect the main instance and (optionally) every broker, processing all events."""
+        self.runner.start_links()
         assert self.runner.connect_main()
         self.pump()
         if connect_brokers:
@@ -442,6 +488,7 @@ def make_harness(
     random_value: float = 0.5,
     policy: BackoffPolicy | None = None,
     stop_after_waits: int | None = None,
+    options: RunnerOptions | None = None,
 ) -> Harness:
     """Create a runner wired to fakes.
 
@@ -451,6 +498,7 @@ def make_harness(
         random_value: The constant random source (0.5 means no jitter).
         policy: Back-off parameters.
         stop_after_waits: If given, the waiter reports a stop after this many waits.
+        options: Runner options (debounce, budgets, log limits).
 
     Returns:
         The harness.
@@ -474,5 +522,20 @@ def make_harness(
     def random_source() -> float:
         return random_value
 
-    runner = Runner(config, main, factory, clocks=clocks, backoff=policy, wait=wait, random_source=random_source)
-    return Harness(runner=runner, main=main, brokers=brokers, waits=waits, clock=clock)
+    scheduled: list[tuple[float, Event]] = []
+
+    def schedule(delay: float, event: Event) -> None:
+        scheduled.append((delay, event))
+
+    runner = Runner(
+        config,
+        main,
+        factory,
+        clocks=clocks,
+        backoff=policy,
+        wait=wait,
+        random_source=random_source,
+        options=options,
+        scheduler=schedule,
+    )
+    return Harness(runner=runner, main=main, brokers=brokers, waits=waits, clock=clock, scheduled=scheduled)

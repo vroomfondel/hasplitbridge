@@ -17,6 +17,7 @@ from hasplitbridge.ports import BrokerPort
 from hasplitbridge.ports import MainInstancePort
 from hasplitbridge.runner import BrokerFactory
 from hasplitbridge.runner import Runner
+from hasplitbridge.runner import RunnerOptions
 from hasplitbridge.settings import BrokerCredentials
 from hasplitbridge.settings import HaCredentials
 from hasplitbridge.settings import Settings
@@ -31,6 +32,7 @@ def build_runner(
     main: MainInstancePort,
     credentials: Mapping[str, BrokerCredentials],
     broker_link: Callable[[SatelliteConfig, TopicRoot, BrokerCredentials], BrokerPort] = BrokerLink,
+    options: RunnerOptions | None = None,
 ) -> Runner:
     """Create the runner with one broker link per satellite, each with its own address and credentials (FR-2).
 
@@ -39,6 +41,7 @@ def build_runner(
         main: The main-instance port.
         credentials: Broker credentials by satellite name; every satellite of ``bridge`` must have an entry.
         broker_link: Creates a broker link (tests substitute a fake).
+        options: Debounce, budgets and log limits; the runner's defaults if None.
 
     Returns:
         The runner, not started.
@@ -57,7 +60,19 @@ def build_runner(
         return broker_link(satellite, root, credentials[satellite.satellite])
 
     broker_factory: BrokerFactory = factory
-    return Runner(bridge, main, broker_factory)
+    return Runner(bridge, main, broker_factory, options=options)
+
+
+def warn_insecure_transport(ha: HaCredentials) -> None:
+    """Warn once if the token of the main instance travels unprotected or to an unverified peer.
+
+    Args:
+        ha: Credentials of the main instance.
+    """
+    if ha.url.strip().lower().startswith("http://"):
+        logger.warning("the main instance URL is http://: the access token is sent unencrypted")
+    if not ha.verify_tls:
+        logger.warning("HASPLITBRIDGE_HA_VERIFY_TLS is false: the certificate of the main instance is not verified")
 
 
 def run_service(
@@ -81,7 +96,11 @@ def run_service(
     """
     secrets = [ha.token.get_secret_value(), *(entry.password.get_secret_value() for entry in brokers.values())]
     configure_logging(settings.log_level.value, settings.log_json, secrets)
-    runner = build_runner(bridge, main if main is not None else HaLink(ha), brokers, broker_link)
+    warn_insecure_transport(ha)
+    options = RunnerOptions(
+        birth_debounce_seconds=settings.birth_debounce_seconds, satellite_queue_budget=settings.satellite_queue_budget
+    )
+    runner = build_runner(bridge, main if main is not None else HaLink(ha), brokers, broker_link, options)
 
     def on_signal(signum: int, frame: FrameType | None) -> None:
         """Ask the runner to stop.

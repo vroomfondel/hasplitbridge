@@ -39,6 +39,19 @@ class StateChange:
     malformed: bool = False
 
 
+def accept_all_entities(entity_id: str) -> bool:
+    """Default entity filter: every entity is of interest.
+
+    Args:
+        entity_id: An entity id.
+
+    Returns:
+        Always True.
+    """
+    del entity_id
+    return True
+
+
 @dataclass(frozen=True)
 class MainLinkHandlers:
     """Callbacks the main-instance adapter calls on its reader thread.
@@ -47,11 +60,14 @@ class MainLinkHandlers:
         on_state_changed: A state changed (any entity; the receiver filters).
         on_registry_changed: The entity, device or label registry changed.
         on_disconnected: The connection ended unexpectedly; the argument is a redacted reason.
+        wants_entity: Whether an entity id is of interest (granted); the adapter skips validating and reporting
+            the state of every other entity and never logs its id (FR-1).
     """
 
     on_state_changed: Callable[[StateChange], None]
     on_registry_changed: Callable[[], None]
     on_disconnected: Callable[[str], None]
+    wants_entity: Callable[[str], bool] = accept_all_entities
 
 
 class MainInstancePort(Protocol):

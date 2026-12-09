@@ -19,9 +19,9 @@ from hasplitbridge.acl import render_acl
 from hasplitbridge.acl import render_combined
 from hasplitbridge.grants import BridgeConfig
 from hasplitbridge.grants import GlobalConfig
+from hasplitbridge.grants import GrantFileError
 from hasplitbridge.grants import SatelliteConfig
 from hasplitbridge.grants import load_config_dir
-from hasplitbridge.grants import load_global
 from hasplitbridge.hamodel import TemperatureUnit
 from hasplitbridge.mapping import SatellitePlan
 from hasplitbridge.mapping import build_plan
@@ -106,13 +106,15 @@ def acl_output(
         if name not in names:
             raise InputError(f"--satellite-user names unknown satellite '{name}'")
     prefix = config.global_config.topic_prefix
-    entries = [
-        AclSatellite(
-            root=TopicRoot(prefix, s.satellite), satellite_user=(users or {}).get(s.satellite), bridge_user=bridge_user
-        )
-        for s in chosen
-    ]
     try:
+        entries = [
+            AclSatellite(
+                root=TopicRoot(prefix, s.satellite),
+                satellite_user=(users or {}).get(s.satellite),
+                bridge_user=bridge_user,
+            )
+            for s in chosen
+        ]
         if satellite is not None:
             entry = entries[0]
             return render_acl(entry.root, entry.satellite_user or entry.root.name, bridge_user)
@@ -153,15 +155,39 @@ def satellite_yaml_output(config: BridgeConfig, satellite: str | None) -> str:
         suggested file name.
 
     Raises:
-        InputError: If the satellite is unknown.
+        InputError: If the satellite is unknown or its plan cannot be built.
     """
     chosen = _select(config, satellite)
-    packages = [(s.satellite, render_package(offline_plan(s, config.global_config))) for s in chosen]
+    try:
+        packages = [(s.satellite, render_package(offline_plan(s, config.global_config))) for s in chosen]
+    except ValueError as exc:
+        raise InputError(str(exc)) from exc
     if satellite is not None:
         return packages[0][1]
     return "".join(
         f"# ==== Satellite: {name} (save as {name}{PACKAGE_FILE_SUFFIX}) ====\n{text}\n" for name, text in packages
     )
+
+
+def validate_plans(config: BridgeConfig) -> None:
+    """Build the offline plan of every satellite so that collisions surface before anything starts.
+
+    Two satellite entities of one satellite must not share a discovery topic (and, as the mapping checks, a default
+    entity id). Every CLI command that loads a configuration calls this, including ``run``.
+
+    Args:
+        config: The validated configuration.
+
+    Raises:
+        GrantFileError: Naming the satellite file and the reason if a plan cannot be built.
+    """
+    for satellite in config.satellites:
+        try:
+            offline_plan(satellite, config.global_config)
+        except ValueError as exc:
+            raise GrantFileError(
+                satellite.path, f"satellite {satellite.satellite}", f"conflicting grants: {exc}"
+            ) from exc
 
 
 def load_for_suggest(directory: Path) -> tuple[GlobalConfig, tuple[SatelliteConfig, ...]]:
@@ -176,12 +202,5 @@ def load_for_suggest(directory: Path) -> tuple[GlobalConfig, tuple[SatelliteConf
     Raises:
         GrantFileError: If a file is invalid.
     """
-    has_satellite = any(
-        item.is_file() and item.suffix in {".yaml", ".yml"} and item.name != "global.yaml"
-        for item in directory.iterdir()
-    )
-    if has_satellite:
-        loaded = load_config_dir(directory)
-        return loaded.global_config, loaded.satellites
-    global_path = directory / "global.yaml"
-    return (load_global(global_path) if global_path.is_file() else GlobalConfig()), ()
+    loaded = load_config_dir(directory, allow_no_satellites=True)
+    return loaded.global_config, loaded.satellites

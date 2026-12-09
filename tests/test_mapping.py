@@ -412,7 +412,7 @@ def _cases() -> list[Case]:
             {"state_topic": st(select), "options": ["a", "b"], "command_topic": cmd(select)},
             (("state", "a"), _avail(select)),
             "sensor",
-            {"state_topic": st(select), "device_class": "enum", "options": ["a", "b", "c"]},
+            {"state_topic": st(select), "device_class": "enum", "options": ["a", "b", "c", "unknown"]},
             (("state", "a"), _avail(select)),
         ),
         Case(
@@ -424,7 +424,7 @@ def _cases() -> list[Case]:
             {"state_topic": st(iselect), "options": ["a", "b", "c"], "command_topic": cmd(iselect)},
             (("state", "c"), _avail(iselect)),
             "sensor",
-            {"state_topic": st(iselect), "device_class": "enum", "options": ["a", "b", "c"]},
+            {"state_topic": st(iselect), "device_class": "enum", "options": ["a", "b", "c", "unknown"]},
             (("state", "c"), _avail(iselect)),
         ),
         Case(
@@ -449,7 +449,7 @@ def _cases() -> list[Case]:
             (_avail(ibtn),),
             "sensor",
             {"state_topic": st(ibtn)},
-            (("state", "None"), _avail(ibtn)),
+            (("state", "unknown"), _avail(ibtn)),
         ),
         Case(
             scene,
@@ -461,7 +461,7 @@ def _cases() -> list[Case]:
             (_avail(scene),),
             "sensor",
             {"state_topic": st(scene)},
-            (("state", "None"), _avail(scene)),
+            (("state", "unknown"), _avail(scene)),
         ),
         Case(
             script,
@@ -743,7 +743,7 @@ def test_unknown_light_state_is_json_null_and_sensor_enum_outside_options_is_res
     assert messages[0].payload == '{"state":null}'
     sensor = "sensor.example_mode"
     enum = snap(sensor, "other", device_class="enum", options=["a", "b"])
-    assert _states(plan_of(grant(sensor, Mode.read)), enum)[0].payload == "None"
+    assert _states(plan_of(grant(sensor, Mode.read)), enum)[0].payload == "unknown"
 
 
 def test_state_messages_for_a_snapshot_of_another_entity_raise() -> None:
@@ -784,7 +784,9 @@ def test_light_brightness_only_needs_main_support() -> None:
 
 def test_light_colour_subset_is_allowed_and_supported() -> None:
     attrs = {"supported_color_modes": ["xy", "color_temp"]}
-    assert _light_modes(["turn_on", "color", "color_temp"], **attrs) == ["rgb", "color_temp"]
+    kelvin = {"min_color_temp_kelvin": 2000, "max_color_temp_kelvin": 6500}
+    assert _light_modes(["turn_on", "color", "color_temp"], **attrs, **kelvin) == ["rgb", "color_temp"]
+    assert _light_modes(["turn_on", "color", "color_temp"], **attrs) == ["rgb"]
     assert _light_modes(["turn_on", "color"], **attrs) == ["rgb"]
     assert _light_modes(["turn_on", "color_temp"], supported_color_modes=["rgbww"]) == ["onoff"]
     assert _light_modes(["turn_on", "color", "brightness"], supported_color_modes=["color_temp"]) == ["brightness"]
@@ -832,9 +834,10 @@ def test_climate_fahrenheit_unit_and_unsupported_mode_dropped() -> None:
     plan = plan_of(grant(entity), unit=TemperatureUnit.fahrenheit)
     payload = _discovery(plan, snap(entity, "heat_cool", hvac_modes=["heat_cool"]))[1]
     assert payload["temperature_unit"] == "F"
-    assert "modes" not in payload
-    assert "mode_state_topic" not in payload
-    assert _states(plan, snap(entity, "heat_cool", hvac_modes=["heat_cool"]))[0].topic.endswith("/action")
+    assert payload["modes"] == ["off"]
+    assert payload["mode_state_topic"] == state_topic("climate_example_room", "mode")
+    first = _states(plan, snap(entity, "heat_cool", hvac_modes=["heat_cool"]))[0]
+    assert (first.topic.endswith("/mode"), first.payload) == (True, "None")
 
 
 def test_climate_without_fan_mode_intersection_has_no_fan_topics() -> None:
@@ -860,12 +863,20 @@ def test_cover_all_actions_keep_payloads_and_disabled_ones_are_null() -> None:
     assert tilt["tilt_status_topic"] == state_topic("cover_example_blind", "tilt")
 
 
-def test_number_without_bounds_omits_min_and_max_and_empty_intersection_is_zero() -> None:
+def test_number_without_a_known_range_gets_a_placeholder_and_is_offline() -> None:
     entity = "number.example_level"
-    assert "min" not in _discovery(plan_of(grant(entity)), None)[1]
-    empty = plan_of(grant(entity, limits={"value": [50, 60]}))
-    payload = _discovery(empty, snap(entity, "1", min=0, max=10))[1]
-    assert (payload["min"], payload["max"]) == (0, 0)
+    for plan, snapshot in (
+        (plan_of(grant(entity)), None),
+        (plan_of(grant(entity)), snap(entity, "1")),
+        (plan_of(grant(entity)), snap(entity, "1", min=0)),
+        (plan_of(grant(entity, limits={"value": [50, 60]})), snap(entity, "1", min=0, max=10)),
+        (plan_of(grant(entity, limits={"value": [5, 5]})), snap(entity, "1", min=0, max=10)),
+    ):
+        payload = _discovery(plan, snapshot)[1]
+        assert (payload["min"], payload["max"]) == (0, 1)
+    plan = plan_of(grant(entity))
+    assert _states(plan, snap(entity, "1"))[-1].payload == "offline"
+    assert _states(plan, snap(entity, "1", min=0, max=10))[-1].payload == "online"
 
 
 def test_select_options_are_the_intersection_in_entity_order() -> None:

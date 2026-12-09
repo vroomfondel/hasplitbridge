@@ -9,11 +9,17 @@ few and strict:
 * A command outside the grant is rejected whole: never clamped, reinterpreted or partially executed. A light command
   with several fields is accepted only if EVERY field is allowed and in range.
 * Rejection order when several things are wrong: ``unknown_topic``, then ``invalid_payload`` (format, type, unknown
-  keys), then ``action_not_allowed``, then ``value_out_of_range``.
+  keys; every field of a payload is parsed and type-checked first), then ``action_not_allowed``, then
+  ``value_out_of_range``.
+* A value is accepted only inside a range that is bounded on both sides by something real: the grant's limit, the
+  domain's absolute bounds, or what the main entity reports. A number, target temperature or colour temperature whose
+  range is unknown (no grant limit, and the entity is absent, ``unavailable`` or reports no bound) is rejected as
+  ``value_out_of_range`` with the detail ``range unknown`` (see ``mapping_limits.py``).
 * Nothing is evaluated: no template, no ``eval``, no dynamic import, no attribute lookup by message content.
 * A command for a grant whose main entity is absent or ``unavailable`` is validated as usual (against the grant and
-  whatever is known); the call then fails on the main instance and the runner logs it as ``failed``. There is no sixth
-  rejection reason.
+  whatever is known; a range nobody bounds is unknown and rejected, a choice list falls back to the grant's list); a
+  valid command then fails on the main instance and the runner logs it as ``failed``. There is no sixth rejection
+  reason.
 
 Rate limiting (:func:`apply_rate_limit`) runs AFTER validation, so only commands that would be executed consume budget.
 """
@@ -40,9 +46,11 @@ from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping import ResolvedCommand
 from hasplitbridge.mapping import SatellitePlan
 from hasplitbridge.mapping_fan import FAN_DIRECTIONS
-from hasplitbridge.mapping_limits import Range
+from hasplitbridge.mapping_limits import Effective
+from hasplitbridge.mapping_limits import RangeGap
 from hasplitbridge.mapping_limits import allowed_choices
 from hasplitbridge.mapping_limits import brightness_range
+from hasplitbridge.mapping_limits import format_number
 from hasplitbridge.mapping_limits import kelvin_range
 from hasplitbridge.mapping_limits import number_range
 from hasplitbridge.mapping_limits import position_range
@@ -345,18 +353,21 @@ def _require_actions(needed: tuple[Action, ...], allowed: frozenset[Action]) -> 
         raise _Reject(RejectionReason.action_not_allowed, f"action '{missing[0].value}' is not allowed", needed)
 
 
-def _in_range(value: float, bounds: Range | None, actions: tuple[Action, ...]) -> None:
+def _in_range(value: float, bounds: Effective | None, actions: tuple[Action, ...]) -> None:
     """Require a value inside a closed range; the bounds are inclusive.
 
     Args:
         value: The value.
-        bounds: The effective range, None if empty.
+        bounds: The effective range; None or :attr:`RangeGap.empty` if empty, :attr:`RangeGap.unknown` if a side is
+            bounded by nothing real.
         actions: The actions of the command, for the record.
 
     Raises:
-        _Reject: If the value is outside the range or the range is empty.
+        _Reject: If the value is outside the range, the range is empty or the range is unknown.
     """
-    if bounds is None or not bounds[0] <= value <= bounds[1]:
+    if bounds is RangeGap.unknown:
+        raise _Reject(RejectionReason.value_out_of_range, "range unknown", actions)
+    if bounds is None or isinstance(bounds, RangeGap) or not bounds[0] <= value <= bounds[1]:
         raise _Reject(RejectionReason.value_out_of_range, "value is outside the allowed range", actions)
 
 
@@ -465,7 +476,9 @@ def _press(plan: GrantPlan, resolved: ResolvedCommand, text: str) -> _Parsed:
         if plan.context.global_config.blocks_service(free.service):
             raise _Reject(RejectionReason.action_not_allowed, "free button service is blocked", (Action.press,))
         return _Parsed(service=free.service, entity_id=None, data=free.data, actions=(Action.press,), value="PRESS")
-    (action,) = resolved.route.actions or frozenset({Action.press})
+    if len(resolved.route.actions) != 1:
+        raise _Reject(RejectionReason.action_not_allowed, "route has no single action", ())
+    (action,) = resolved.route.actions
     _require_actions((action,), plan.effective)
     entity = plan.entity_grant
     data: Mapping[str, JsonValue] = {}
@@ -562,6 +575,9 @@ def _choice(plan: GrantPlan, snapshot: EntitySnapshot | None, text: str, action:
 def _value(plan: GrantPlan, resolved: ResolvedCommand, snapshot: EntitySnapshot | None, text: str) -> _Parsed:
     """Parse the payload of a one-action value channel.
 
+    A cover grant with ``set_position`` or ``set_tilt_position`` may send 0 or 100 although ``open`` or ``close`` is not
+    granted: the position is a value of its own action, and the operator narrows it with ``limits``.
+
     Args:
         plan: The grant plan.
         resolved: The resolved route.
@@ -574,6 +590,8 @@ def _value(plan: GrantPlan, resolved: ResolvedCommand, snapshot: EntitySnapshot 
     Raises:
         _Reject: If the payload is invalid, the action is not allowed or the value is out of range.
     """
+    if len(resolved.route.actions) != 1:
+        raise _Reject(RejectionReason.unknown_topic, "route has no single action")
     (action,) = resolved.route.actions
     _require_actions((action,), plan.effective)
     match action:
@@ -584,18 +602,18 @@ def _value(plan: GrantPlan, resolved: ResolvedCommand, snapshot: EntitySnapshot 
             return _simple(plan, action, {key: number}, str(number))
         case Action.set_percentage:
             number = _int_value(text, action)
-            _in_range(number, position_range(plan, _LIMIT_KEYS[action]), (action,))
             if number == 0:
                 _require_actions((Action.set_percentage, Action.turn_off), plan.effective)
+            _in_range(number, position_range(plan, _LIMIT_KEYS[action]), (action,))
             return _simple(plan, action, {"percentage": number}, str(number))
         case Action.set_temperature:
             decimal = _decimal_value(text, action)
             _in_range(decimal, temperature_range(plan, snapshot), (action,))
-            return _simple(plan, action, {"temperature": whole(decimal)}, text)
+            return _simple(plan, action, {"temperature": whole(decimal)}, format_number(decimal))
         case Action.set_value:
             decimal = _decimal_value(text, action)
             _in_range(decimal, number_range(plan, snapshot), (action,))
-            return _simple(plan, action, {"value": whole(decimal)}, text)
+            return _simple(plan, action, {"value": whole(decimal)}, format_number(decimal))
         case Action.select_option:
             return _choice(plan, snapshot, text, action, "option")
         case Action.set_fan_mode:
@@ -648,7 +666,8 @@ def _light(plan: GrantPlan, resolved: ResolvedCommand, snapshot: EntitySnapshot 
         raise _invalid("state is not ON or OFF")
     needed: list[Action] = [Action.turn_on]
     data: dict[str, JsonValue] = {}
-    brightness = color = temperature = None
+    brightness = temperature = None
+    color: tuple[int, int, int] | None = None
     try:
         if "brightness" in body:
             brightness = json_int(body["brightness"])
@@ -669,6 +688,8 @@ def _light(plan: GrantPlan, resolved: ResolvedCommand, snapshot: EntitySnapshot 
         _in_range(brightness, brightness_range(plan), actions)
         data["brightness"] = brightness
     if color is not None:
+        if not all(0 <= channel <= 255 for channel in color):
+            raise _Reject(RejectionReason.value_out_of_range, "color channel is outside 0 to 255", actions)
         data["rgb_color"] = color
     if temperature is not None:
         _in_range(temperature, kelvin_range(plan, snapshot), actions)
@@ -680,24 +701,20 @@ def _light(plan: GrantPlan, resolved: ResolvedCommand, snapshot: EntitySnapshot 
 
 
 def _color(value: JsonValue) -> tuple[int, int, int]:
-    """Validate the ``color`` field: an object with exactly the integer keys ``r``, ``g``, ``b``, each 0 to 255.
+    """Type-check the ``color`` field: an object with exactly the integer keys ``r``, ``g``, ``b``.
 
     Args:
         value: The parsed field.
 
     Returns:
-        The three channels.
+        The three channels; their range is checked by the caller, after the actions.
 
     Raises:
         PayloadError: If the field is not such an object or a channel is not an integer.
-        _Reject: If a channel is outside 0 to 255.
     """
     if not isinstance(value, Mapping) or set(value) != _COLOR_KEYS:
         raise PayloadError("color must be an object with r, g and b")
-    channels = (json_int(value["r"]), json_int(value["g"]), json_int(value["b"]))
-    if not all(0 <= channel <= 255 for channel in channels):
-        raise _Reject(RejectionReason.value_out_of_range, "color channel is outside 0 to 255", (Action.color,))
-    return channels
+    return (json_int(value["r"]), json_int(value["g"]), json_int(value["b"]))
 
 
 def _remote(resolved: ResolvedCommand, text: str) -> _Parsed:

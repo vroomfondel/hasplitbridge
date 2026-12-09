@@ -387,8 +387,8 @@ def test_unknown_state_and_missing_attributes_reset() -> None:
         ("volume", "None"),
         ("mute", "None"),
         ("source", "None"),
-        ("title", "None"),
-        ("state", "None"),
+        ("title", "unknown"),
+        ("state", "unknown"),
         ("availability", "online"),
     ]
 
@@ -410,7 +410,7 @@ def test_mute_garbage_resets(garbage: RawJson) -> None:
 def test_source_and_title_garbage_reset(garbage: RawJson) -> None:
     plan = tv_plan(["source", "title"])
     result = states(plan, snap(TV, "on", source=garbage, source_list=garbage, media_title=garbage))
-    assert result[:2] == [("source", "None"), ("title", "None")]
+    assert result[:2] == [("source", "None"), ("title", "unknown")]
 
 
 def test_long_title_and_state_are_capped() -> None:
@@ -511,7 +511,7 @@ def test_service_tables_are_a_subset_of_the_fixed_part_services() -> None:
 def test_states_channels_are_declared_for_cleanup() -> None:
     plan = tv_plan()
     for entity in plan.grants[0].entities:
-        declared = BEHAVIOURS[entity.kind].channels
+        declared = BEHAVIOURS[entity.kind].channels(plan.grants[0], entity)
         for message in BEHAVIOURS[entity.kind].states(plan.grants[0], entity, PLAYING):
             assert StateChannel(message.topic.rsplit("/", 1)[1]) in declared
 

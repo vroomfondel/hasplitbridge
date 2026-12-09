@@ -30,14 +30,32 @@ COMMAND_TOPIC_KEYS: frozenset[str] = frozenset(
         "command_topic",
         "set_position_topic",
         "tilt_command_topic",
-        "temperature_command_topic",
+        "brightness_command_topic",
+        "color_temp_command_topic",
+        "effect_command_topic",
+        "hs_command_topic",
+        "rgb_command_topic",
+        "rgbw_command_topic",
+        "rgbww_command_topic",
+        "white_command_topic",
+        "xy_command_topic",
         "fan_mode_command_topic",
+        "mode_command_topic",
+        "power_command_topic",
         "preset_mode_command_topic",
-        "percentage_command_topic",
+        "swing_horizontal_mode_command_topic",
+        "swing_mode_command_topic",
+        "target_humidity_command_topic",
+        "temperature_command_topic",
+        "temperature_high_command_topic",
+        "temperature_low_command_topic",
         "direction_command_topic",
+        "oscillation_command_topic",
+        "percentage_command_topic",
     }
 )
-"""Every discovery option the mapping uses to make Home Assistant publish a command; absent in read mode."""
+"""Every option of the emitted platforms that makes Home Assistant publish a command (documentation reading); none of
+them may appear without a command route, so a display-only entity has none."""
 
 FORBIDDEN_DISCOVERY_KEYS: frozenset[str] = frozenset(
     {
@@ -235,7 +253,11 @@ class CommandRoute(BaseModel):
     Attributes:
         channel: The command channel.
         kind: How the payload is parsed.
-        actions: The allowed actions this route can use, never empty. A ``value`` route has exactly one.
+        actions: The allowed actions this route can use. A ``value`` route has exactly one and every route of a
+            standard entity has at least one, with two exceptions: the ``set`` route of a fan whose grant allows
+            neither ``turn_on`` nor ``turn_off`` (the platform requires ``command_topic``, so the route exists and
+            every ``ON``/``OFF`` is rejected as ``action_not_allowed``) and the routes of the decomposed
+            ``media_player`` parts, which carry no ``Action`` at all.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -130,6 +131,22 @@ def _read_file(path: Path) -> str | None:
     return text or None
 
 
+def _is_http_url(url: str) -> bool:
+    """Tell whether a text is an ``http``/``https`` URL with a host and a valid port.
+
+    Args:
+        url: The candidate.
+
+    Returns:
+        True if the scheme is http or https, a host is present and the port (if any) is valid.
+    """
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in {"http", "https"} and bool(parts.hostname) and (parts.port is None or parts.port > 0)
+    except ValueError:
+        return False
+
+
 class Settings(BaseSettings):
     """Typed options of the service; secrets are resolved by :meth:`ha_credentials` and :meth:`broker_credentials`.
 
@@ -142,6 +159,10 @@ class Settings(BaseSettings):
         secrets_dir: Directory with one file per variable name.
         log_level: Log level.
         log_json: Whether to write JSON lines instead of plain text.
+        birth_debounce_seconds: Minimum seconds between two full reconciliations triggered by the birth message of
+            the same satellite; bursts are coalesced into one trailing reconciliation.
+        satellite_queue_budget: Maximum messages of ONE satellite waiting for the worker; further ones are dropped
+            (newest first) so a flooding satellite cannot starve the others or the main instance.
     """
 
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore", frozen=True)
@@ -154,6 +175,8 @@ class Settings(BaseSettings):
     secrets_dir: Path | None = None
     log_level: LogLevel = LogLevel.INFO
     log_json: bool = False
+    birth_debounce_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 30.0
+    satellite_queue_budget: Annotated[int, Field(ge=1)] = 1000
 
     def _lookup(self, name: str, environ: Mapping[str, str]) -> str | None:
         """Resolve one value by the fixed precedence (variable, ``_FILE`` variable, secrets-dir file).
@@ -186,11 +209,12 @@ class Settings(BaseSettings):
             The credentials.
 
         Raises:
-            SettingsError: If the URL or the token is missing; the message names the variables.
+            SettingsError: If the URL or the token is missing, or the URL is not an http(s) URL with a host; the message
+                names the variable and never the value (a URL may carry a password).
         """
         env = os.environ if environ is None else environ
         url = self.ha_url or self._lookup(ENV_PREFIX + "HA_URL", env)
-        token = self.ha_token.get_secret_value() if self.ha_token is not None else None
+        token = self.ha_token.get_secret_value().strip() if self.ha_token is not None else None
         token = token or self._lookup(ENV_PREFIX + "HA_TOKEN", env)
         if token is None and self.ha_token_file is not None:
             token = _read_file(self.ha_token_file)
@@ -201,6 +225,9 @@ class Settings(BaseSettings):
             missing.append(ENV_PREFIX + "HA_TOKEN (or " + ENV_PREFIX + "HA_TOKEN_FILE)")
         if missing or url is None or token is None:
             raise SettingsError("missing or unreadable settings: " + ", ".join(missing), tuple(missing))
+        if not _is_http_url(url):
+            variable = ENV_PREFIX + "HA_URL"
+            raise SettingsError(f"{variable} must be an http:// or https:// URL with a host", (variable,))
         return HaCredentials(url=url, token=SecretStr(token), verify_tls=self.ha_verify_tls, timeout=self.ha_timeout)
 
     def broker_credentials(

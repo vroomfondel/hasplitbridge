@@ -21,12 +21,33 @@ Decisions:
   An empty select option list, fan mode list or preset mode list of an available entity is a problem, of an
   unavailable entity a notice.
 
+* Findings about the whole configuration (not one satellite) carry the satellite ``(global)``: ``guarded_label_unknown``
+  (problem: the configured label matches no label of the main instance, so nothing is guarded by label) and
+  ``block_matches_nothing`` (notice, informational: a ``blocked_domains``/``blocked_services`` entry matches nothing
+  any grant or free button could call, usually a typo; the entry stays in force).
+* Free buttons name their targets only in the fixed data. ``entity_id`` (string, comma separated string or list), also
+  below ``target``, is resolved: a missing entity is a problem (``entity_missing``) and a guarded one a notice
+  (``guarded_controllable``). Targets by ``area_id``, ``device_id``, ``label_id``, ``floor_id`` or ``all`` cannot be
+  resolved (``free_button_target_unresolved``, notice), and a service of the domain ``lock`` or ``cover``
+  (``free_button_service_domain``, notice) may move a guarded entity whatever the data says.
+* A cover without any known device class (state attribute, entity registry) is not guarded; a controllable one gets
+  the notice ``cover_class_unknown``. A GUARDED cover whose ``set_position`` or ``set_tilt_position`` limits reach 0 or
+  100 although ``close`` or ``open`` is not granted gets the notice ``cover_position_reaches_end``.
+
+Codes and severities: problem: ``entity_missing``, ``source_not_offered``, ``activity_not_offered``,
+``option_not_offered``, ``fan_mode_not_offered``, ``preset_mode_not_offered``, ``limit_exceeds_entity``,
+``limit_disjoint``, ``action_unsupported``, ``guarded_label_unknown``. Notice: ``entity_unavailable``,
+``list_not_reported``, ``guarded_controllable``, ``guarded_display_only``, ``blocked_action_dropped``,
+``block_matches_nothing``, ``free_button_service_domain``, ``free_button_target_unresolved``, ``cover_class_unknown``,
+``cover_position_reaches_end``.
+
 Not covered, because no feature table exists in ``hamodel`` and none is invented here: fan ``set_percentage`` and
 ``set_direction``, climate ``set_temperature`` and preset support bits, light ``turn_on`` and ``turn_off``, media
 player service support bits, cover ``open``/``close``/``stop`` bits, and whether a remote button command exists.
 """
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable
 from collections.abc import Mapping
@@ -38,11 +59,18 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 
 from hasplitbridge.commands import render_text
+from hasplitbridge.grants import ACTION_SERVICES
+from hasplitbridge.grants import ENTITY_ID_PATTERN
+from hasplitbridge.grants import PART_SERVICES
+from hasplitbridge.grants import REMOTE_ACTIVITY_SERVICE
+from hasplitbridge.grants import REMOTE_BUTTON_SERVICE
 from hasplitbridge.grants import Action
 from hasplitbridge.grants import BridgeConfig
+from hasplitbridge.grants import ButtonGrant
 from hasplitbridge.grants import Domain
 from hasplitbridge.grants import EntityGrant
 from hasplitbridge.grants import GlobalConfig
+from hasplitbridge.grants import JsonValue
 from hasplitbridge.grants import Limit
 from hasplitbridge.grants import LimitKey
 from hasplitbridge.grants import Mode
@@ -53,8 +81,10 @@ from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping_limits import HA_COLOR_MODES_RGB
 from hasplitbridge.policy import AllowList
 from hasplitbridge.policy import GuardReason
+from hasplitbridge.policy import absolute_bounds
 from hasplitbridge.policy import effective_actions
 from hasplitbridge.policy import effective_allow_list
+from hasplitbridge.policy import effective_limit
 from hasplitbridge.policy import effective_media_parts
 from hasplitbridge.policy import effective_remote
 from hasplitbridge.policy import is_display_only
@@ -84,6 +114,12 @@ class FindingCode(StrEnum):
     guarded_controllable = "guarded_controllable"
     guarded_display_only = "guarded_display_only"
     blocked_action_dropped = "blocked_action_dropped"
+    guarded_label_unknown = "guarded_label_unknown"
+    block_matches_nothing = "block_matches_nothing"
+    free_button_service_domain = "free_button_service_domain"
+    free_button_target_unresolved = "free_button_target_unresolved"
+    cover_class_unknown = "cover_class_unknown"
+    cover_position_reaches_end = "cover_position_reaches_end"
 
 
 SEVERITIES: dict[FindingCode, Severity] = {
@@ -101,6 +137,12 @@ SEVERITIES: dict[FindingCode, Severity] = {
     FindingCode.guarded_controllable: Severity.notice,
     FindingCode.guarded_display_only: Severity.notice,
     FindingCode.blocked_action_dropped: Severity.notice,
+    FindingCode.guarded_label_unknown: Severity.problem,
+    FindingCode.block_matches_nothing: Severity.notice,
+    FindingCode.free_button_service_domain: Severity.notice,
+    FindingCode.free_button_target_unresolved: Severity.notice,
+    FindingCode.cover_class_unknown: Severity.notice,
+    FindingCode.cover_position_reaches_end: Severity.notice,
 }
 """The severity of every finding code."""
 
@@ -127,6 +169,28 @@ class Finding(BaseModel):
     message: str
 
 
+GLOBAL_SCOPE = "(global)"
+"""Satellite name of findings about the whole configuration; no real satellite name can look like this."""
+
+
+def _finding(satellite: str, grant: str, entity: str, code: FindingCode, message: str) -> Finding:
+    """Build a finding with the severity of its code.
+
+    Args:
+        satellite: Satellite name or :data:`GLOBAL_SCOPE`.
+        grant: Grant id, empty for global findings.
+        entity: Entity id or the configuration entry the finding is about.
+        code: The finding code.
+        message: The explanation.
+
+    Returns:
+        The finding.
+    """
+    return Finding(
+        satellite=satellite, grant=grant, entity=entity, severity=SEVERITIES[code], code=code, message=message
+    )
+
+
 class _Collector:
     """Collects the findings of one grant."""
 
@@ -148,16 +212,7 @@ class _Collector:
             code: The finding code; the severity follows from :data:`SEVERITIES`.
             message: The explanation.
         """
-        self.findings.append(
-            Finding(
-                satellite=self.satellite,
-                grant=self.grant.grant_id,
-                entity=self.grant.entity,
-                severity=SEVERITIES[code],
-                code=code,
-                message=message,
-            )
-        )
+        self.findings.append(_finding(self.satellite, self.grant.grant_id, self.grant.entity, code, message))
 
 
 def _quote(items: Sequence[str]) -> str:
@@ -413,12 +468,60 @@ def _check_guard(
         )
 
 
+def _check_cover(
+    out: _Collector,
+    snapshot: EntitySnapshot,
+    global_config: GlobalConfig,
+    guard: GuardReason | None,
+    registry_classes: frozenset[str],
+) -> None:
+    """Report covers with an unknown device class and guarded covers whose position limits reach an end.
+
+    Args:
+        out: The collector of the grant.
+        snapshot: The entity's state.
+        global_config: The global configuration.
+        guard: The guard classification.
+        registry_classes: Device classes of the entity registry entry.
+    """
+    grant = out.grant
+    if grant.domain is not Domain.cover or grant.mode is not Mode.control:
+        return
+    effective = effective_actions(grant, global_config, guard)
+    if not effective:
+        return
+    if guard is None:
+        if snapshot.device_class is None and not registry_classes and not snapshot.is_unavailable:
+            out.add(
+                FindingCode.cover_class_unknown,
+                "controllable cover without a known device class (state or entity registry): it is not treated as a "
+                "gate; set the device class or the guarded label if it moves a gate, garage or door",
+            )
+        return
+    for action, key in ((Action.set_position, LimitKey.position), (Action.set_tilt_position, LimitKey.tilt_position)):
+        bounds = effective_limit(grant, key) or absolute_bounds(Domain.cover, key)
+        if action not in effective or bounds is None:
+            continue
+        ends = [
+            text
+            for text, value, needed in (("closed (0)", 0, Action.close), ("open (100)", 100, Action.open))
+            if bounds.contains(value) and needed not in effective
+        ]
+        if ends:
+            out.add(
+                FindingCode.cover_position_reaches_end,
+                f"guarded entity (reason {guard}): '{action}' can drive it fully {' and '.join(ends)} although "
+                f"'close'/'open' is not granted; narrow limits.{key}",
+            )
+
+
 def check_grant(
     satellite: str,
     grant: EntityGrant,
     global_config: GlobalConfig,
     snapshot: EntitySnapshot | None,
     guard: GuardReason | None,
+    registry_classes: frozenset[str] = frozenset(),
 ) -> tuple[Finding, ...]:
     """Check one entity grant.
 
@@ -428,6 +531,7 @@ def check_grant(
         global_config: The global configuration.
         snapshot: The entity's state, None if the main instance has no such entity.
         guard: The guard classification of the entity.
+        registry_classes: Device classes of the entity's registry entry (empty if unknown).
 
     Returns:
         The findings in detection order.
@@ -449,9 +553,128 @@ def check_grant(
             FindingCode.blocked_action_dropped,
             f"actions silently dropped by a global block: {_names(sorted(dropped))}",
         )
+    _check_cover(out, snapshot, global_config, guard, registry_classes)
     decomposed = grant.domain in {Domain.media_player, Domain.remote}
     _check_guard(out, global_config, guard, decomposed, is_display_only(grant, global_config, guard))
     return tuple(out.findings)
+
+
+_TARGET_KEYS = ("area_id", "device_id", "label_id", "floor_id")
+_ENTITY_ID = re.compile(ENTITY_ID_PATTERN)
+_BUTTON_SERVICE_DOMAINS = frozenset({Domain.lock.value, Domain.cover.value})
+
+
+def _entity_targets(value: JsonValue) -> tuple[list[str], list[str]]:
+    """Split the ``entity_id`` value of a service call into entity ids and what cannot be resolved.
+
+    Args:
+        value: A string (possibly comma separated), a list of strings or anything else.
+
+    Returns:
+        The entity ids (lower case) and descriptions of the parts that are no entity id.
+    """
+    entities: list[str] = []
+    unresolved: list[str] = []
+    items = value if isinstance(value, tuple) else (value,)
+    for item in items:
+        for part in item.split(",") if isinstance(item, str) else [item]:
+            text = part.strip().lower() if isinstance(part, str) else ""
+            if _ENTITY_ID.fullmatch(text):
+                entities.append(text)
+            else:
+                unresolved.append(f"entity_id {_quote([str(part)])}")
+    return entities, unresolved
+
+
+def _button_targets(data: Mapping[str, JsonValue]) -> tuple[list[str], list[str]]:
+    """Extract the entities a free button's fixed data targets, and the targets that cannot be resolved.
+
+    Args:
+        data: The fixed service data of the button.
+
+    Returns:
+        The entity ids and the descriptions of unresolvable targets (areas, devices, labels, floors, ``all``, odd ids).
+    """
+    entities: list[str] = []
+    unresolved: list[str] = []
+    scopes: list[Mapping[str, JsonValue]] = [data]
+    nested = data.get("target")
+    if isinstance(nested, Mapping):
+        scopes.append(nested)
+    for scope in scopes:
+        if "entity_id" in scope:
+            found, odd = _entity_targets(scope["entity_id"])
+            entities.extend(found)
+            unresolved.extend(odd)
+        unresolved.extend(key for key in _TARGET_KEYS if scope.get(key) not in (None, "", ()))
+    return list(dict.fromkeys(entities)), unresolved
+
+
+def check_button(
+    satellite: str,
+    grant: ButtonGrant,
+    snapshots: Mapping[str, EntitySnapshot],
+    guards: Mapping[str, GuardReason | None],
+) -> tuple[Finding, ...]:
+    """Check one free button: what its fixed data targets and whether that is guarded (US-017).
+
+    Args:
+        satellite: Satellite name.
+        grant: The free button.
+        snapshots: States of the main instance by entity id.
+        guards: Guard classification by entity id; a missing entry means not guarded.
+
+    Returns:
+        The findings in detection order.
+    """
+    found: list[Finding] = []
+    domain = grant.service.partition(".")[0]
+    if domain in _BUTTON_SERVICE_DOMAINS:
+        found.append(
+            _finding(
+                satellite,
+                grant.grant_id,
+                grant.service,
+                FindingCode.free_button_service_domain,
+                f"the service domain '{domain}' moves locks, gates or covers; the targets in the data cannot rule "
+                "that out, review the button",
+            )
+        )
+    entities, unresolved = _button_targets(grant.data)
+    if unresolved:
+        found.append(
+            _finding(
+                satellite,
+                grant.grant_id,
+                grant.service,
+                FindingCode.free_button_target_unresolved,
+                f"the data targets {', '.join(unresolved)}, which cannot be resolved to entities here; "
+                "a guarded entity among them is not detected",
+            )
+        )
+    for entity in entities:
+        if entity not in snapshots:
+            found.append(
+                _finding(
+                    satellite,
+                    grant.grant_id,
+                    entity,
+                    FindingCode.entity_missing,
+                    f"the entity targeted by service '{grant.service}' does not exist on the main instance",
+                )
+            )
+        elif (guard := guards.get(entity)) is not None:
+            found.append(
+                _finding(
+                    satellite,
+                    grant.grant_id,
+                    entity,
+                    FindingCode.guarded_controllable,
+                    f"guarded entity (reason {guard}) is made controllable by the free button service "
+                    f"'{grant.service}'",
+                )
+            )
+    return tuple(found)
 
 
 def check_satellite(
@@ -459,27 +682,116 @@ def check_satellite(
     global_config: GlobalConfig,
     snapshots: Mapping[str, EntitySnapshot],
     guards: Mapping[str, GuardReason | None],
+    device_classes: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[Finding, ...]:
-    """Check all grants of one satellite; free buttons name no entity and are not checked.
+    """Check all grants of one satellite: entity grants and free buttons.
 
     Args:
         satellite: The satellite configuration.
         global_config: The global configuration.
         snapshots: States of the main instance by entity id.
         guards: Guard classification by entity id; a missing entry means not guarded.
+        device_classes: Device classes of the entity registry by entity id, None if unknown.
 
     Returns:
         The findings in grant order.
     """
+    classes = device_classes or {}
     findings: list[Finding] = []
     for grant in satellite.grants:
         if isinstance(grant, EntityGrant):
             findings.extend(
                 check_grant(
-                    satellite.satellite, grant, global_config, snapshots.get(grant.entity), guards.get(grant.entity)
+                    satellite.satellite,
+                    grant,
+                    global_config,
+                    snapshots.get(grant.entity),
+                    guards.get(grant.entity),
+                    classes.get(grant.entity, frozenset()),
                 )
             )
+        else:
+            findings.extend(check_button(satellite.satellite, grant, snapshots, guards))
     return tuple(findings)
+
+
+def _possible_services(config: BridgeConfig) -> frozenset[str]:
+    """Collect every service any grant or free button of the configuration could call, ignoring global blocks.
+
+    Args:
+        config: The configuration.
+
+    Returns:
+        The services as ``domain.service``.
+    """
+    services: set[str] = set()
+    for satellite in config.satellites:
+        for grant in satellite.grants:
+            if isinstance(grant, ButtonGrant):
+                services.add(grant.service)
+            elif grant.mode is Mode.control and grant.domain is Domain.media_player:
+                services.update(service for part in grant.parts or () for service in PART_SERVICES[part])
+            elif grant.mode is Mode.control and grant.domain is Domain.remote:
+                services.update({REMOTE_ACTIVITY_SERVICE} if grant.activities else set())
+                services.update({REMOTE_BUTTON_SERVICE} if grant.buttons else set())
+            else:
+                services.update(ACTION_SERVICES.get(grant.domain, {})[action] for action in grant.allowed_actions)
+    return frozenset(services)
+
+
+def check_blocks(config: BridgeConfig) -> tuple[Finding, ...]:
+    """Report global blocks that match nothing the configuration could call (informational, usually a typo).
+
+    Args:
+        config: The configuration.
+
+    Returns:
+        One notice per ``blocked_domains`` or ``blocked_services`` entry that matches no possible service.
+    """
+    services = _possible_services(config)
+    domains = {service.partition(".")[0] for service in services}
+    found: list[Finding] = []
+    for key, entry in sorted(
+        [("blocked_domains", item) for item in config.global_config.blocked_domains if item not in domains]
+        + [("blocked_services", item) for item in config.global_config.blocked_services if item not in services]
+    ):
+        found.append(
+            _finding(
+                GLOBAL_SCOPE,
+                "",
+                entry,
+                FindingCode.block_matches_nothing,
+                f"{key} entry '{entry}' matches no service any grant or free button could call; informational, the "
+                "block stays in force, but a typo would block nothing",
+            )
+        )
+    return tuple(found)
+
+
+def check_guarded_label(global_config: GlobalConfig, label_known: bool) -> tuple[Finding, ...]:
+    """Report a configured guarded label that matches no label of the main instance.
+
+    Args:
+        global_config: The global configuration.
+        label_known: Whether the label text matches a label id or name of the main instance (ignoring case and
+            surrounding whitespace); see :meth:`hasplitbridge.registry.Registries.has_label`.
+
+    Returns:
+        A problem if a label is configured and unknown, otherwise nothing.
+    """
+    label = global_config.guarded_label
+    if label is None or label_known:
+        return ()
+    return (
+        _finding(
+            GLOBAL_SCOPE,
+            "",
+            label,
+            FindingCode.guarded_label_unknown,
+            f"guarded_label {_quote([label])} matches no label id or name on the main instance, so no entity is "
+            "guarded by label (typo, renamed or deleted label?)",
+        ),
+    )
 
 
 def sort_findings(findings: Sequence[Finding]) -> tuple[Finding, ...]:
@@ -500,7 +812,12 @@ def sort_findings(findings: Sequence[Finding]) -> tuple[Finding, ...]:
 
 
 def check_config(
-    config: BridgeConfig, snapshots: Mapping[str, EntitySnapshot], guards: Mapping[str, GuardReason | None]
+    config: BridgeConfig,
+    snapshots: Mapping[str, EntitySnapshot],
+    guards: Mapping[str, GuardReason | None],
+    *,
+    guarded_label_known: bool = True,
+    device_classes: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[Finding, ...]:
     """Check a whole configuration against the main instance data.
 
@@ -508,15 +825,21 @@ def check_config(
         config: The validated configuration directory.
         snapshots: States of the main instance by entity id.
         guards: Guard classification by entity id; a missing entry means not guarded.
+        guarded_label_known: Whether the configured ``guarded_label`` matches a label of the main instance.
+        device_classes: Device classes of the entity registry by entity id, None if unknown.
 
     Returns:
         All findings, sorted (see :func:`sort_findings`).
     """
     return sort_findings(
         [
-            finding
-            for satellite in config.satellites
-            for finding in check_satellite(satellite, config.global_config, snapshots, guards)
+            *check_guarded_label(config.global_config, guarded_label_known),
+            *check_blocks(config),
+            *(
+                finding
+                for satellite in config.satellites
+                for finding in check_satellite(satellite, config.global_config, snapshots, guards, device_classes)
+            ),
         ]
     )
 
@@ -561,10 +884,13 @@ def render_report(findings: Sequence[Finding], satellites: Sequence[str]) -> str
         The report ending with a newline.
     """
     lines: list[str] = []
-    for name in sorted(satellites):
+    for name in [GLOBAL_SCOPE, *sorted(satellites)]:
+        if name == GLOBAL_SCOPE and not any(f.satellite == GLOBAL_SCOPE for f in findings):
+            continue
         mine = [f for f in findings if f.satellite == name]
-        lines.append(f"satellite {name}: {'ok' if not mine else _summary(mine)}")
-        lines.extend(f"  {f.severity.value:<7} {f.code.value:<24} {f.entity}: {f.message}" for f in mine)
+        what = "global configuration" if name == GLOBAL_SCOPE else f"satellite {name}"
+        lines.append(f"{what}: {'ok' if not mine else _summary(mine)}")
+        lines.extend(f"  {f.severity.value:<7} {f.code.value:<30} {f.entity}: {f.message}" for f in mine)
     lines.append(f"summary: {_summary(findings)} in {len(satellites)} satellite{'' if len(satellites) == 1 else 's'}")
     return "\n".join(lines) + "\n"
 

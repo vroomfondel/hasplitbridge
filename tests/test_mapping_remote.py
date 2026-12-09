@@ -333,7 +333,7 @@ def test_the_display_sensor_shows_any_activity_cleaned_and_capped() -> None:
     assert states(plan, hub_snap("on", current_activity="a\nb"))["remote_activity"] == "ab"
     assert states(plan, hub_snap("on", current_activity="x" * 400))["remote_activity"] == "x" * 255
     for attributes in ({}, {"current_activity": ""}, {"current_activity": 5}, {"current_activity": "\n"}):
-        assert states(plan, hub_snap("on", **attributes))["remote_activity"] == "None"
+        assert states(plan, hub_snap("on", **attributes))["remote_activity"] == "unknown"
 
 
 def test_buttons_have_no_state_topic_and_no_state_channel() -> None:

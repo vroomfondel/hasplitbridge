@@ -5,6 +5,7 @@ worker thread is the only owner of mutable state, which keeps the security-relev
 """
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 from hasplitbridge.ports import BrokerMessage
 from hasplitbridge.ports import StateChange
@@ -99,6 +100,27 @@ class SatelliteStatus:
     retained: bool
 
 
+class RetryKind(StrEnum):
+    """What a :class:`RetryDue` timer is for."""
+
+    registries = "registries"
+    reconcile = "reconcile"
+    birth = "birth"
+
+
+@dataclass(frozen=True)
+class RetryDue:
+    """A timer of the runner fired (back-off retry or debounced birth reconcile); it is enqueued like any event.
+
+    Attributes:
+        kind: What to retry.
+        satellite: The satellite concerned, None for ``registries``.
+    """
+
+    kind: RetryKind
+    satellite: str | None = None
+
+
 @dataclass(frozen=True)
 class Stop:
     """Shut the worker down: publish ``offline``, stop the links, close the main instance, end the loop."""
@@ -113,6 +135,7 @@ type Event = (
     | BrokerDisconnected
     | MqttMessageReceived
     | SatelliteStatus
+    | RetryDue
     | Stop
 )
 """Every event the worker understands."""

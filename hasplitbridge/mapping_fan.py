@@ -2,7 +2,12 @@
 
 Facts used (documentation reading): ``command_topic`` is required; ``retain`` defaults to TRUE for the fan (unlike
 the other platforms), so ``retain: false`` is always sent: a retained command would be replayed to the bridge. The
-direction values are ``forward`` and ``reverse``; a ``None`` payload resets the percentage.
+direction values are ``forward`` and ``reverse``; a ``None`` payload resets the state and the percentage
+(``payload_reset_percentage_topic``). No reset is documented for the direction, so a direction that is missing or not
+one of the two values is not published and the retained last value stays.
+
+A grant that allows only ``set_percentage`` and/or ``set_direction`` still gets ``command_topic`` (the platform
+requires it); its ``set`` route has an empty action set and every ``ON``/``OFF`` is rejected as ``action_not_allowed``.
 """
 
 from hasplitbridge.hamodel import EntitySnapshot

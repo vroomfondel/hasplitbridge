@@ -5,8 +5,12 @@ objects. The adapter validates each entry once into the frozen models of this mo
 runner, ``check``, ``suggest``) works on these models only.
 
 Labels: the registries of entities and devices reference labels by their label id, while the configuration names the
-guarded label by name. A label counts as present if its id OR its name equals the configured text. Matching more
-loosely only ever classifies MORE entities as guarded, so this can only tighten (FR-21).
+guarded label by name. A label counts as present if its id OR its name equals the configured text, ignoring case and
+surrounding whitespace. Matching more loosely only ever classifies MORE entities as guarded, so this can only tighten
+(FR-21). :meth:`Registries.has_label` tells whether the configured text matches any label of the instance at all.
+
+Cover device class: the state attribute, the entity registry ``device_class`` and ``original_device_class`` all count;
+a cover with none of them is not guarded (``check`` reports it as ``cover_class_unknown``).
 """
 
 from collections.abc import Iterable
@@ -22,6 +26,7 @@ from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.hamodel import TemperatureUnit
 from hasplitbridge.policy import GuardReason
 from hasplitbridge.policy import classify_guard
+from hasplitbridge.policy import label_matches
 
 
 class EntityRegistryItem(BaseModel):
@@ -32,6 +37,8 @@ class EntityRegistryItem(BaseModel):
         device_id: Id of the device the entity belongs to, if any.
         area_id: Area of the entity itself, if any.
         labels: Ids of the labels on the entity.
+        device_class: Device class set by the user in the entity registry, if the list payload carries it.
+        original_device_class: Device class given by the integration, if the list payload carries it.
     """
 
     model_config = ConfigDict(frozen=True, extra="ignore")
@@ -40,6 +47,17 @@ class EntityRegistryItem(BaseModel):
     device_id: str | None = None
     area_id: str | None = None
     labels: frozenset[str] = Field(default_factory=frozenset)
+    device_class: str | None = None
+    original_device_class: str | None = None
+
+    @property
+    def device_classes(self) -> frozenset[str]:
+        """The device classes the registry knows for the entity.
+
+        Returns:
+            Zero, one or two classes.
+        """
+        return frozenset(item for item in (self.device_class, self.original_device_class) if item is not None)
 
 
 class DeviceRegistryItem(BaseModel):
@@ -111,6 +129,17 @@ class Registries(BaseModel):
         """
         return MappingProxyType({label.label_id: label.name for label in self.labels})
 
+    def has_label(self, configured: str) -> bool:
+        """Tell whether a configured label text matches any label of the instance (id or name, see module docs).
+
+        Args:
+            configured: The configured ``guarded_label``.
+
+        Returns:
+            True if a label id or name equals it ignoring case and surrounding whitespace.
+        """
+        return any(label_matches(configured, text) for label in self.labels for text in (label.label_id, label.name))
+
     def area_names(self) -> Mapping[str, str]:
         """Map area ids to area names.
 
@@ -166,7 +195,7 @@ class MainInstanceData(BaseModel):
             guarded_label: The configured guarded label, or None.
 
         Returns:
-            Guard classification by entity id for every entity of a supported domain.
+            Guard classification by entity id for every entity.
         """
         snapshots = self.snapshots()
         return classify_guards(snapshots.keys(), snapshots, self.registries, guarded_label)
@@ -195,8 +224,8 @@ def classify_guards(
 ) -> Mapping[str, GuardReason | None]:
     """Classify entities as guarded (FR-20) using their labels, their device's labels and the cover device class.
 
-    Entities of a domain the bridge does not support are left out: they cannot be granted. An entity without a
-    snapshot is classified from its labels alone.
+    Entities of a domain the bridge does not support are classified by their labels alone (a free button may target
+    them). An entity without a snapshot is classified from its labels alone.
 
     Args:
         entity_ids: The entities to classify.
@@ -225,8 +254,6 @@ def classify_guards(
     result: dict[str, GuardReason | None] = {}
     for entity_id in entity_ids:
         domain = _domain_of(entity_id)
-        if domain is None:
-            continue
         item = items.get(entity_id)
         device = devices.get(item.device_id) if item is not None and item.device_id is not None else None
         snapshot = snapshots.get(entity_id)
@@ -236,5 +263,6 @@ def classify_guards(
             matching(item.labels) if item is not None else frozenset(),
             matching(device.labels) if device is not None else frozenset(),
             guarded_label,
+            item.device_classes if item is not None else frozenset(),
         )
     return MappingProxyType(result)

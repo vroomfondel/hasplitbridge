@@ -160,15 +160,23 @@ def test_stop_ends_the_retry_loop() -> None:
     assert harness.waits == [1.0, 2.0, 4.0]
 
 
-def test_brokers_are_not_started_before_the_main_instance_was_read() -> None:
+def test_links_start_at_start_up_but_subscribe_only_after_the_main_instance_was_read() -> None:
     harness = make()
     harness.main.fail_connects = 1
+    harness.runner.start_links()
+    broker = harness.brokers["example"]
+    assert broker.started
     assert not harness.runner.connect_main()
+    broker.connect()
     harness.pump()
-    assert not harness.brokers["example"].started
+    assert broker.subscriptions == []
+    assert broker.retained[BRIDGE_STATUS] == "offline"
+    assert LIGHT_CONFIG not in broker.retained
     assert harness.runner.connect_main()
     harness.pump()
-    assert harness.brokers["example"].started
+    assert len(broker.subscriptions) == 4
+    assert broker.retained[BRIDGE_STATUS] == "online"
+    assert LIGHT_CONFIG in broker.retained
 
 
 # ---- US-004 ---------------------------------------------------------------------------------------------------------

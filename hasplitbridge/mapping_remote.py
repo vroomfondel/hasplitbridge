@@ -36,6 +36,7 @@ from hasplitbridge.mapping_common import Config
 from hasplitbridge.mapping_common import base_config
 from hasplitbridge.mapping_common import clean_text
 from hasplitbridge.mapping_common import slug
+from hasplitbridge.mapping_common import text_payload
 from hasplitbridge.mapping_types import ButtonChannel
 from hasplitbridge.mapping_types import CommandChannel
 from hasplitbridge.mapping_types import CommandRoute
@@ -46,8 +47,7 @@ from hasplitbridge.mapping_types import PayloadKind
 from hasplitbridge.mapping_types import PlanContext
 from hasplitbridge.mapping_types import SatelliteEntity
 from hasplitbridge.mapping_types import StateChannel
-from hasplitbridge.payloads import PayloadError
-from hasplitbridge.payloads import parse_string
+from hasplitbridge.payloads import is_valid_string
 from hasplitbridge.policy import GuardReason
 from hasplitbridge.policy import effective_remote
 
@@ -101,13 +101,9 @@ def is_sendable(text: str) -> bool:
         text: An activity name from the grant file.
 
     Returns:
-        True if the strict string parser would accept it.
+        True if the strict string parser would accept it (:func:`hasplitbridge.payloads.is_valid_string`).
     """
-    try:
-        parse_string(text)
-    except PayloadError:
-        return False
-    return True
+    return is_valid_string(text)
 
 
 def offered_activities(grant: EntityGrant, global_config: GlobalConfig, guard: GuardReason | None) -> tuple[str, ...]:
@@ -316,11 +312,12 @@ def remote_activity_sensor_states(
         snapshot: An available state.
 
     Returns:
-        The ``current_activity`` attribute as printable text of at most 255 characters, or the reset payload.
+        The ``current_activity`` attribute as printable text of at most 255 characters, or the placeholder (a text
+        sensor: ``None`` would be shown as text).
     """
     del entity
     text = None if snapshot.current_activity is None else clean_text(snapshot.current_activity)
-    return (Message(topic=plan.state_topic(StateChannel.remote_activity), payload=text or PAYLOAD_RESET),)
+    return (Message(topic=plan.state_topic(StateChannel.remote_activity), payload=text_payload(text)),)
 
 
 def remote_power_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:

@@ -6,6 +6,11 @@ their component and object id (hence the set of expected discovery topics), and 
 depends on a state is a function of the plan and a state snapshot: discovery payloads (limits, options and
 capabilities follow the main entity) and state messages.
 
+Fixed by the plan: the entity kinds and components, hence the discovery topics, and the command routes. A value that
+the platform cannot offer without a range (the ``number``) never changes the component; it stays a ``number`` and is
+published ``offline`` while its range is unknown (see :func:`grant_state_messages`). Collisions between satellite
+entities are load-time errors (:func:`build_plan`).
+
 Availability (US-009): an absent entity and an ``unavailable`` entity give ``offline`` on the per-grant availability
 topic and no state messages, so the satellite shows the entity as unavailable and the last state is not overwritten.
 An ``unknown`` entity is available with an unknown state (reset payload, JSON ``null``). A free button has no main
@@ -24,6 +29,7 @@ EXTENSION POINT for grants that yield several satellite entities (``media_player
 
 from collections.abc import Callable
 from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -91,6 +97,7 @@ from hasplitbridge.mapping_simple import lock_discovery
 from hasplitbridge.mapping_simple import lock_states
 from hasplitbridge.mapping_simple import no_states
 from hasplitbridge.mapping_simple import number_discovery
+from hasplitbridge.mapping_simple import number_range_usable
 from hasplitbridge.mapping_simple import number_states
 from hasplitbridge.mapping_simple import scene_discovery
 from hasplitbridge.mapping_simple import select_discovery
@@ -111,6 +118,7 @@ from hasplitbridge.mapping_types import canonical_json
 from hasplitbridge.policy import GuardReason
 from hasplitbridge.policy import effective_actions
 from hasplitbridge.ratelimit import LimitSpec
+from hasplitbridge.topics import PAYLOAD_OFFLINE
 from hasplitbridge.topics import Component
 from hasplitbridge.topics import TopicRoot
 
@@ -120,6 +128,9 @@ type DiscoveryBuilder = Callable[[GrantPlan, SatelliteEntity, EntitySnapshot | N
 type StateBuilder = Callable[[GrantPlan, SatelliteEntity, EntitySnapshot], tuple[Message, ...]]
 """Builds the state messages of one satellite entity from an AVAILABLE state (availability is handled around it)."""
 
+type ChannelBuilder = Callable[[GrantPlan, SatelliteEntity], frozenset[StateChannel]]
+"""Lists the state channels a satellite entity can publish on, given what the grant and the guard make of it."""
+
 
 @dataclass(frozen=True)
 class Behaviour:
@@ -128,49 +139,104 @@ class Behaviour:
     Attributes:
         discovery: Builds the discovery payload.
         states: Builds the state messages.
-        channels: Every state channel the kind may publish on (a superset; for the clean-up of state topics).
+        channels: Builds the state channels the entity can publish on, for the clean-up of state topics. It follows
+            the plan (grant, guard and effective actions, hence the routes); only what depends on the data (a cover's
+            position and tilt, the fan modes and presets of a climate, the range of its target temperature, the
+            direction of a fan) is listed although a snapshot may not publish it.
     """
 
     discovery: DiscoveryBuilder
     states: StateBuilder
-    channels: frozenset[StateChannel]
+    channels: ChannelBuilder
 
 
-_STATE = frozenset({StateChannel.state})
+def _fixed(*channels: StateChannel) -> ChannelBuilder:
+    """Build the channel list of a kind whose channels do not depend on the plan.
+
+    Args:
+        *channels: The channels.
+
+    Returns:
+        A builder that always returns them.
+    """
+    fixed = frozenset(channels)
+
+    def build(plan: GrantPlan, entity: SatelliteEntity) -> frozenset[StateChannel]:
+        """List the fixed channels.
+
+        Args:
+            plan: The grant plan.
+            entity: The satellite entity.
+
+        Returns:
+            The channels.
+        """
+        del plan, entity
+        return fixed
+
+    return build
+
+
+def _climate_channels(plan: GrantPlan, entity: SatelliteEntity) -> frozenset[StateChannel]:
+    """List the state channels of a climate entity: the target, fan and preset channels only with their route.
+
+    Args:
+        plan: The grant plan.
+        entity: The climate entity.
+
+    Returns:
+        The channels.
+    """
+    del plan
+    optional = (
+        (CommandChannel.set_temperature, StateChannel.target_temperature),
+        (CommandChannel.set_fan_mode, StateChannel.fan_mode),
+        (CommandChannel.set_preset_mode, StateChannel.preset_mode),
+    )
+    return frozenset(
+        {StateChannel.mode, StateChannel.action, StateChannel.current_temperature}
+        | {state for command, state in optional if entity.route(command) is not None}
+    )
+
+
+def _fan_channels(plan: GrantPlan, entity: SatelliteEntity) -> frozenset[StateChannel]:
+    """List the state channels of a fan: the percentage and direction channels only with their route.
+
+    Args:
+        plan: The grant plan.
+        entity: The fan entity.
+
+    Returns:
+        The channels.
+    """
+    del plan
+    optional = (
+        (CommandChannel.set_percentage, StateChannel.percentage),
+        (CommandChannel.set_direction, StateChannel.direction),
+    )
+    return frozenset({StateChannel.state} | {state for command, state in optional if entity.route(command) is not None})
+
+
+_STATE = _fixed(StateChannel.state)
 
 BEHAVIOURS: Mapping[EntityKind, Behaviour] = MappingProxyType(
     {
         EntityKind.light: Behaviour(light_discovery, light_states, _STATE),
         EntityKind.switch: Behaviour(switch_discovery, switch_states, _STATE),
         EntityKind.cover: Behaviour(
-            cover_discovery, cover_states, frozenset({StateChannel.state, StateChannel.position, StateChannel.tilt})
+            cover_discovery,
+            cover_states,
+            _fixed(StateChannel.state, StateChannel.position, StateChannel.tilt),
         ),
-        EntityKind.climate: Behaviour(
-            climate_discovery,
-            climate_states,
-            frozenset(
-                {
-                    StateChannel.mode,
-                    StateChannel.action,
-                    StateChannel.current_temperature,
-                    StateChannel.target_temperature,
-                    StateChannel.fan_mode,
-                    StateChannel.preset_mode,
-                }
-            ),
-        ),
-        EntityKind.fan: Behaviour(
-            fan_discovery,
-            fan_states,
-            frozenset({StateChannel.state, StateChannel.percentage, StateChannel.direction}),
-        ),
+        EntityKind.climate: Behaviour(climate_discovery, climate_states, _climate_channels),
+        EntityKind.fan: Behaviour(fan_discovery, fan_states, _fan_channels),
         EntityKind.lock: Behaviour(lock_discovery, lock_states, _STATE),
         EntityKind.number: Behaviour(number_discovery, number_states, _STATE),
         EntityKind.select: Behaviour(select_discovery, select_states, _STATE),
-        EntityKind.button: Behaviour(button_discovery, no_states, frozenset()),
-        EntityKind.scene: Behaviour(scene_discovery, no_states, frozenset()),
-        EntityKind.script_button: Behaviour(button_discovery, no_states, frozenset()),
-        EntityKind.free_button: Behaviour(button_discovery, no_states, frozenset()),
+        EntityKind.button: Behaviour(button_discovery, no_states, _fixed()),
+        EntityKind.scene: Behaviour(scene_discovery, no_states, _fixed()),
+        EntityKind.script_button: Behaviour(button_discovery, no_states, _fixed()),
+        EntityKind.free_button: Behaviour(button_discovery, no_states, _fixed()),
         EntityKind.sensor: Behaviour(sensor_discovery, sensor_states, _STATE),
         EntityKind.binary_sensor: Behaviour(binary_sensor_discovery, onoff_states, _STATE),
         EntityKind.onoff_binary_sensor: Behaviour(onoff_binary_discovery, onoff_states, _STATE),
@@ -179,27 +245,23 @@ BEHAVIOURS: Mapping[EntityKind, Behaviour] = MappingProxyType(
         EntityKind.number_sensor: Behaviour(number_sensor_discovery, number_sensor_states, _STATE),
         EntityKind.select_sensor: Behaviour(select_sensor_discovery, select_sensor_states, _STATE),
         EntityKind.text_sensor: Behaviour(text_sensor_discovery, text_sensor_states, _STATE),
-        EntityKind.media_power: Behaviour(media_power_discovery, media_power_states, frozenset({StateChannel.power})),
-        EntityKind.media_button: Behaviour(media_button_discovery, media_no_states, frozenset()),
-        EntityKind.media_volume: Behaviour(
-            media_volume_discovery, media_volume_states, frozenset({StateChannel.volume})
-        ),
-        EntityKind.media_mute: Behaviour(media_mute_discovery, media_mute_states, frozenset({StateChannel.mute})),
-        EntityKind.media_source: Behaviour(
-            media_source_discovery, media_source_states, frozenset({StateChannel.source})
-        ),
-        EntityKind.media_title: Behaviour(media_title_discovery, media_title_states, frozenset({StateChannel.title})),
+        EntityKind.media_power: Behaviour(media_power_discovery, media_power_states, _fixed(StateChannel.power)),
+        EntityKind.media_button: Behaviour(media_button_discovery, media_no_states, _fixed()),
+        EntityKind.media_volume: Behaviour(media_volume_discovery, media_volume_states, _fixed(StateChannel.volume)),
+        EntityKind.media_mute: Behaviour(media_mute_discovery, media_mute_states, _fixed(StateChannel.mute)),
+        EntityKind.media_source: Behaviour(media_source_discovery, media_source_states, _fixed(StateChannel.source)),
+        EntityKind.media_title: Behaviour(media_title_discovery, media_title_states, _fixed(StateChannel.title)),
         EntityKind.media_state: Behaviour(media_state_discovery, media_state_states, _STATE),
         EntityKind.remote_activity_select: Behaviour(
-            remote_activity_discovery, remote_activity_states, frozenset({StateChannel.remote_activity})
+            remote_activity_discovery, remote_activity_states, _fixed(StateChannel.remote_activity)
         ),
         EntityKind.remote_activity_sensor: Behaviour(
-            remote_activity_sensor_discovery, remote_activity_sensor_states, frozenset({StateChannel.remote_activity})
+            remote_activity_sensor_discovery, remote_activity_sensor_states, _fixed(StateChannel.remote_activity)
         ),
         EntityKind.remote_power_binary_sensor: Behaviour(
-            remote_power_discovery, remote_power_states, frozenset({StateChannel.remote_power})
+            remote_power_discovery, remote_power_states, _fixed(StateChannel.remote_power)
         ),
-        EntityKind.remote_button: Behaviour(remote_button_discovery, no_states, frozenset()),
+        EntityKind.remote_button: Behaviour(remote_button_discovery, no_states, _fixed()),
     }
 )
 """The builders per entity kind; a decomposed grant adds its kinds here."""
@@ -301,7 +363,10 @@ def _routes(kind: EntityKind, effective: frozenset[Action]) -> tuple[CommandRout
     """Build the command routes of a standard entity from its effective actions.
 
     Only channels whose action is allowed get a route. The platforms that require a ``command_topic`` (light, fan)
-    get their ``set`` route as soon as anything is allowed.
+    get their ``set`` route as soon as anything is allowed. A fan whose grant allows only ``set_percentage`` or
+    ``set_direction`` therefore has a ``set`` route with an empty action set (see
+    :class:`~hasplitbridge.mapping_types.CommandRoute`): the topic must exist, and every ``ON`` or ``OFF`` on it is
+    rejected as ``action_not_allowed``.
 
     Args:
         kind: The entity kind in control mode.
@@ -547,7 +612,9 @@ def grant_state_messages(plan: GrantPlan, snapshot: EntitySnapshot | None) -> tu
 
     For an available entity the state messages come first and ``online`` last, so the satellite never shows a
     stale state as available. For an absent or ``unavailable`` entity the only message is ``offline``. A free button
-    has no state messages.
+    has no state messages. A ``number`` whose range is unknown, empty or a single point (see
+    :func:`~hasplitbridge.mapping_simple.number_range_usable`) is published ``offline`` although its state is current:
+    it cannot offer a range Home Assistant accepts and the bridge honours, and takes no command.
 
     Args:
         plan: The grant plan.
@@ -568,7 +635,9 @@ def grant_state_messages(plan: GrantPlan, snapshot: EntitySnapshot | None) -> tu
     states = tuple(
         message for entity in plan.entities for message in BEHAVIOURS[entity.kind].states(plan, entity, snapshot)
     )
-    return (*states, Message(topic=availability_topic, payload=availability_payload(snapshot)))
+    usable = all(number_range_usable(plan, snapshot) for entity in plan.entities if entity.kind is EntityKind.number)
+    payload = availability_payload(snapshot) if usable else PAYLOAD_OFFLINE
+    return (*states, Message(topic=availability_topic, payload=payload))
 
 
 class ResolvedCommand(BaseModel):
@@ -649,17 +718,23 @@ class SatellitePlan(BaseModel):
 
     @property
     def expected_state_topics(self) -> frozenset[str]:
-        """The state topics that may exist (a superset of what is published), for the clean-up of state topics.
+        """The state topics that may exist, for the clean-up of retained state topics (US-009).
+
+        Derived from what each entity can publish given the grant, the guard and the effective actions: a channel that
+        needs a command route (target temperature, fan and preset mode of a climate, percentage and direction of a fan)
+        is expected only with its route, so a narrowed grant gets the retained topics of the wider one removed. Only
+        what depends on the data stays a superset (cover position and tilt, a fan's direction, the choices and target
+        range of a climate).
 
         Returns:
-            The topics of every channel each entity kind may publish, plus the per-grant availability topics.
+            The topics of every channel the plan's entities can publish, plus the per-grant availability topics.
         """
         topics: set[str] = set()
         for plan in self.grants:
             if plan.main_entity_id is not None:
                 topics.add(plan.state_topic(StateChannel.availability))
             for entity in plan.entities:
-                topics.update(plan.state_topic(channel) for channel in BEHAVIOURS[entity.kind].channels)
+                topics.update(plan.state_topic(channel) for channel in BEHAVIOURS[entity.kind].channels(plan, entity))
         return frozenset(topics)
 
     def discovery_messages(self, snapshots: Mapping[str, EntitySnapshot]) -> tuple[Message, ...]:
@@ -718,6 +793,69 @@ class SatellitePlan(BaseModel):
         return None
 
 
+def _describe(plan: GrantPlan, entity: SatelliteEntity) -> str:
+    """Name a satellite entity for an error message.
+
+    Args:
+        plan: The grant plan.
+        entity: One of its entities.
+
+    Returns:
+        For example ``grant 'tv' (media_player.example_tv, part 'power')``.
+    """
+    free = plan.button_grant
+    source = f"button {free.button}" if free is not None else plan.main_entity_id or plan.grant_id
+    part = "" if entity.suffix is None else f", part '{entity.suffix}'"
+    return f"grant '{plan.grant_id}' ({source}{part})"
+
+
+def _check_collisions(plans: Sequence[GrantPlan]) -> None:
+    """Reject two satellite entities that share an identifier Home Assistant or the bridge keys on.
+
+    Checked: the discovery topic, the ``unique_id`` within one component, the ``default_entity_id`` (Home Assistant
+    would suffix one of two equal ids with ``_2`` and the generated Universal Media Player package could then name the
+    wrong entity), every command topic and every state topic.
+
+    Args:
+        plans: The grant plans in file order.
+
+    Raises:
+        ValueError: With a message that names both owners and the identifier, for the first collision found.
+    """
+    seen: dict[tuple[str, str], tuple[int, str]] = {}
+
+    def claim(kind: str, identifier: str, position: int, owner: str, scope: str = "") -> None:
+        """Record an identifier or fail if another entity holds it.
+
+        Args:
+            kind: What the identifier is, for the message.
+            identifier: The identifier.
+            position: The index of the entity in plan order, so that two equal descriptions still differ.
+            owner: Who uses it, for the message.
+            scope: Extra key part when the identifier is unique only within a scope (the component).
+
+        Raises:
+            ValueError: If the identifier is already held by another entity.
+        """
+        key = (f"{kind}/{scope}", identifier)
+        other = seen.setdefault(key, (position, owner))
+        if other[0] != position:
+            raise ValueError(f"{kind} '{identifier}' is used by both {other[1]} and {owner}")
+
+    position = 0
+    for plan in plans:
+        for entity in plan.entities:
+            position += 1
+            owner = _describe(plan, entity)
+            claim("discovery topic", entity.discovery_topic, position, owner)
+            claim("unique_id", entity.unique_id, position, owner, scope=entity.component.value)
+            claim("default_entity_id", entity.default_entity_id, position, owner)
+            for route in entity.routes:
+                claim("command topic", plan.command_topic(route.channel), position, owner)
+            for channel in BEHAVIOURS[entity.kind].channels(plan, entity):
+                claim("state topic", plan.state_topic(channel), position, owner)
+
+
 def build_plan(
     config: SatelliteConfig, context: PlanContext, guards: Mapping[str, GuardReason | None]
 ) -> SatellitePlan:
@@ -732,7 +870,8 @@ def build_plan(
         The plan.
 
     Raises:
-        ValueError: If the context does not match the file, or two entities share a discovery topic.
+        ValueError: If the context does not match the file, or two satellite entities collide: the message names both
+            grants (and their entities) and the identifier that is used twice (see :func:`_check_collisions`).
     """
     if context.satellite != config.satellite or context.root.name != config.satellite:
         raise ValueError("context does not belong to the satellite of the file")
@@ -746,9 +885,7 @@ def build_plan(
         )
         entities = entities_for_grant(grant, context, guard, effective)
         plans.append(GrantPlan(grant=grant, context=context, guard=guard, effective=effective, entities=entities))
-    topics = [entity.discovery_topic for plan in plans for entity in plan.entities]
-    if len(topics) != len(set(topics)):
-        raise ValueError("two satellite entities share a discovery topic")
+    _check_collisions(plans)
     satellite_limit = None if config.rate_limit is None else (config.rate_limit.count, config.rate_limit.seconds)
     return SatellitePlan(satellite=config.satellite, root=context.root, rate_limit=satellite_limit, grants=tuple(plans))
 

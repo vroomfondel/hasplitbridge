@@ -3,7 +3,9 @@
 The WebSocket API of the main instance delivers states as ``{"entity_id", "state", "attributes", ...}``. This module
 validates such a value once, at the boundary, and exposes only what the mapping needs through typed accessors. The
 attributes of an entity are foreign data: an accessor never raises, a missing, mistyped, non-finite or otherwise
-malformed attribute is simply absent (``None`` or an empty tuple).
+malformed attribute is simply absent (``None`` or an empty tuple). Strings are sanitised here, so that no payload built
+from a snapshot can fail to encode as UTF-8: a text attribute with a lone surrogate counts as absent, a lone surrogate
+in the state is replaced, and the state and the unit are capped at 255 characters.
 """
 
 import math
@@ -17,6 +19,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import StringConstraints
+from pydantic import field_validator
 
 from hasplitbridge.grants import ENTITY_ID_PATTERN
 from hasplitbridge.grants import JsonValue
@@ -26,6 +29,15 @@ STATE_UNAVAILABLE = "unavailable"
 
 STATE_UNKNOWN = "unknown"
 """State string of an entity without a known state."""
+
+MAX_STATE_LENGTH = 255
+"""Longest state string kept (Home Assistant itself limits states to 255 characters)."""
+
+MAX_UNIT_LENGTH = 255
+"""Longest unit of measurement kept; a longer one is treated as absent."""
+
+REPLACEMENT_CHARACTER = "\ufffd"
+"""Replaces a code point in a state that UTF-8 cannot encode (a lone surrogate)."""
 
 FEATURE_COVER_SET_POSITION = 4
 """Bit of ``supported_features`` of a cover: set the position."""
@@ -80,16 +92,47 @@ def _freeze_attributes(value: Mapping[str, JsonValue]) -> Mapping[str, JsonValue
     return MappingProxyType({key: _freeze(item) for key, item in value.items()})
 
 
+def _encodable(text: str) -> bool:
+    """Tell whether a string can be written as UTF-8 (it has no lone surrogate).
+
+    Args:
+        text: Any string.
+
+    Returns:
+        True if ``text.encode("utf-8")`` succeeds.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _clean_state(text: str) -> str:
+    """Make a state string safe for a payload: unencodable code points replaced, capped.
+
+    Args:
+        text: The state string.
+
+    Returns:
+        A string that encodes as UTF-8 and has at most :data:`MAX_STATE_LENGTH` characters.
+    """
+    if not _encodable(text):
+        text = "".join(char if _encodable(char) else REPLACEMENT_CHARACTER for char in text)
+    return text[:MAX_STATE_LENGTH]
+
+
 def _text(value: JsonValue) -> str | None:
-    """Read a non-empty string.
+    """Read a non-empty string that UTF-8 can encode.
 
     Args:
         value: An attribute value.
 
     Returns:
-        The string, or None if the value is not a non-empty string.
+        The string, or None if the value is not a non-empty string or contains a lone surrogate (such a string could
+        never be published, so it is treated as absent).
     """
-    return value if isinstance(value, str) and value else None
+    return value if isinstance(value, str) and value and _encodable(value) else None
 
 
 def _number(value: JsonValue) -> float | None:
@@ -169,6 +212,19 @@ class EntitySnapshot(BaseModel):
         default_factory=lambda: MappingProxyType({})
     )
 
+    @field_validator("state")
+    @classmethod
+    def _sanitise_state(cls, value: str) -> str:
+        """Replace unencodable code points in the state and cap its length.
+
+        Args:
+            value: The state string.
+
+        Returns:
+            The cleaned state.
+        """
+        return _clean_state(value)
+
     def _attr(self, key: str) -> JsonValue:
         """Read one raw attribute.
 
@@ -233,9 +289,10 @@ class EntitySnapshot(BaseModel):
         """The unit of measurement.
 
         Returns:
-            The unit, or None.
+            The unit, or None if absent or longer than :data:`MAX_UNIT_LENGTH`.
         """
-        return _text(self._attr("unit_of_measurement"))
+        value = _text(self._attr("unit_of_measurement"))
+        return value if value is not None and len(value) <= MAX_UNIT_LENGTH else None
 
     @property
     def state_class(self) -> str | None:

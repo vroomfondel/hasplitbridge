@@ -6,6 +6,11 @@ discovery payload and are, for every action that is not allowed; ``set_position_
 make the position and tilt controls appear. The payload of ``STOP_TILT`` (``stop``) cannot be disabled; it arrives on
 the ``set_tilt`` channel and is rejected as an invalid payload. The tilt open and close buttons publish ``tilt_max``
 (100) and ``tilt_min`` (0), which are ordinary ``set_tilt_position`` values.
+
+The documentation names a ``None`` reset for the state topic only. It names none for ``position_topic`` and
+``tilt_status_topic``, so when ``current_position`` or ``current_tilt_position`` disappears from the main entity nothing
+is published and the retained last value stays until the next valid one; a made-up payload would be worse than a stale
+one. Both channels are therefore data dependent in ``expected_state_topics``.
 """
 
 from hasplitbridge.grants import Action
@@ -75,7 +80,8 @@ def cover_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnaps
         snapshot: An available state.
 
     Returns:
-        The state, and the position and tilt if the main cover reports them.
+        The state, and the position and tilt if the main cover reports them; a position or tilt that is missing is
+        left alone (no reset payload is documented for these topics).
     """
     del entity
     messages = [

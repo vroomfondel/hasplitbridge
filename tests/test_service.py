@@ -17,6 +17,7 @@ from hasplitbridge.grants import SatelliteConfig
 from hasplitbridge.ports import BrokerPort
 from hasplitbridge.service import build_runner
 from hasplitbridge.service import run_service
+from hasplitbridge.service import warn_insecure_transport
 from hasplitbridge.settings import BrokerCredentials
 from hasplitbridge.settings import HaCredentials
 from hasplitbridge.settings import Settings
@@ -144,3 +145,16 @@ def test_run_rejects_an_invalid_setting_without_echoing_its_value(
     assert result.exit_code == 1
     assert "log_level" in result.output
     assert "secret-looking-value" not in result.output
+
+
+def test_l6_an_http_url_and_disabled_tls_verification_are_warned_about_once(logs: list[str]) -> None:
+    warn_insecure_transport(HaCredentials(url="http://homeassistant.example.com:8123", token=SecretStr(SECRET_TOKEN)))
+    assert sum("unencrypted" in line for line in logs) == 1
+    assert not any("not verified" in line for line in logs)
+    warn_insecure_transport(
+        HaCredentials(url="https://homeassistant.example.com", token=SecretStr(SECRET_TOKEN), verify_tls=False)
+    )
+    assert sum("not verified" in line for line in logs) == 1
+    assert sum("unencrypted" in line for line in logs) == 1
+    warn_insecure_transport(HaCredentials(url="https://homeassistant.example.com", token=SecretStr(SECRET_TOKEN)))
+    assert len([line for line in logs if "WARNING" in line]) == 2

@@ -19,6 +19,7 @@ from hasplitbridge.policy import effective_limit
 from hasplitbridge.policy import effective_media_parts
 from hasplitbridge.policy import effective_remote
 from hasplitbridge.policy import is_display_only
+from hasplitbridge.policy import label_matches
 
 NONE = GlobalConfig()
 """A global configuration without blocks."""
@@ -382,3 +383,38 @@ def test_absolute_bounds() -> None:
     assert (brightness.low, brightness.high) == (0, 255)
     assert absolute_bounds(Domain.climate, LimitKey.temperature) is None
     assert absolute_bounds(Domain.cover, LimitKey.temperature) is None
+
+
+@pytest.mark.parametrize(
+    ("configured", "label"),
+    [
+        ("gate opener", "Gate Opener"),
+        ("Gate Opener", "gate opener"),
+        ("  gate opener ", "Gate Opener"),
+        ("GATE OPENER", " gate opener\t"),
+        ("Straße", "STRASSE"),
+    ],
+)
+def test_label_matching_ignores_case_and_surrounding_whitespace(configured: str, label: str) -> None:
+    assert label_matches(configured, label)
+    result = classify_guard(Domain.switch, None, frozenset({label}), NO_LABELS, configured)
+    assert result is GuardReason.label_on_entity
+
+
+@pytest.mark.parametrize("label", ["gate_opener", "Gate  Opener", "gate opene", "", "gateopener"])
+def test_label_matching_does_not_equate_different_text(label: str) -> None:
+    assert not label_matches("gate opener", label)
+    assert classify_guard(Domain.switch, None, frozenset({label}), NO_LABELS, "gate opener") is None
+
+
+def test_registry_device_classes_make_a_cover_a_gate() -> None:
+    gate = frozenset({"Gate"})
+    assert classify_guard(Domain.cover, None, NO_LABELS, NO_LABELS, None, gate) is GuardReason.cover_device_class
+    assert classify_guard(Domain.cover, "blind", NO_LABELS, NO_LABELS, None, gate) is GuardReason.cover_device_class
+    assert classify_guard(Domain.cover, None, NO_LABELS, NO_LABELS, None, frozenset({"blind"})) is None
+    assert classify_guard(Domain.switch, None, NO_LABELS, NO_LABELS, None, gate) is None
+
+
+def test_unsupported_domain_is_guarded_by_label_only() -> None:
+    assert classify_guard(None, None, frozenset({LABEL}), NO_LABELS, LABEL) is GuardReason.label_on_entity
+    assert classify_guard(None, "gate", NO_LABELS, NO_LABELS, LABEL) is None

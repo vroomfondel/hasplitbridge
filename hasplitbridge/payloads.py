@@ -143,6 +143,22 @@ def parse_string(text: str) -> str:
     return text
 
 
+def is_valid_string(text: str) -> bool:
+    """Tell whether :func:`parse_string` would accept a string; the one predicate for sendable and advertised choices.
+
+    Args:
+        text: Any string, for example an option of the main instance or an entry of a grant list.
+
+    Returns:
+        True if the string is printable and 1 to :data:`MAX_TEXT_LENGTH` characters long.
+    """
+    try:
+        parse_string(text)
+    except PayloadError:
+        return False
+    return True
+
+
 def _unique_pairs(pairs: list[tuple[str, JsonValue]]) -> Mapping[str, JsonValue]:
     """Build a JSON object and reject duplicate keys.
 

@@ -77,36 +77,71 @@ class EffectiveRemote(BaseModel):
     buttons: tuple[RemoteButton, ...]
 
 
+def normalize_label(text: str) -> str:
+    """Normalize a label id, label name or configured label for comparison.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The text without surrounding whitespace, case-folded.
+    """
+    return text.strip().casefold()
+
+
+def label_matches(configured: str, candidate: str) -> bool:
+    """Tell whether a label id or name is the configured guarded label.
+
+    The comparison ignores case and surrounding whitespace. A looser match can only classify MORE entities as guarded,
+    which only tightens (FR-21).
+
+    Args:
+        configured: The configured ``guarded_label``.
+        candidate: A label id or label name of the main instance.
+
+    Returns:
+        True if both are equal after normalization.
+    """
+    return normalize_label(configured) == normalize_label(candidate)
+
+
 def classify_guard(
-    domain: Domain,
+    domain: Domain | None,
     device_class: str | None,
     entity_labels: frozenset[str],
     device_labels: frozenset[str],
     guarded_label: str | None,
+    registry_device_classes: frozenset[str] = frozenset(),
 ) -> GuardReason | None:
     """Classify an entity as guarded (FR-20).
 
     When several reasons apply the first of this order is returned: ``lock_domain``, ``cover_device_class``,
-    ``label_on_entity``, ``label_on_device``.
+    ``label_on_entity``, ``label_on_device``. A cover is a gate if ANY known device class (state attribute, entity
+    registry ``device_class`` or ``original_device_class``) is a guarded class: a disagreement tightens.
 
     Args:
-        domain: Domain of the entity.
-        device_class: Device class of the entity, if any.
-        entity_labels: Label names on the entity itself.
-        device_labels: Label names on the entity's device.
-        guarded_label: The configured label name, or None if no label is configured.
+        domain: Domain of the entity, None for a domain the bridge does not support (only labels apply).
+        device_class: Device class of the entity state, if any.
+        entity_labels: Label ids and names on the entity itself.
+        device_labels: Label ids and names on the entity's device.
+        guarded_label: The configured label (id or name, case-insensitive), or None if no label is configured.
+        registry_device_classes: Device classes from the entity registry.
 
     Returns:
         The reason, or None if the entity is not guarded.
     """
     if domain is Domain.lock:
         return GuardReason.lock_domain
-    if domain is Domain.cover and device_class in GUARDED_COVER_CLASSES:
-        return GuardReason.cover_device_class
+    if domain is Domain.cover:
+        classes = {normalize_label(item) for item in registry_device_classes}
+        if device_class is not None:
+            classes.add(normalize_label(device_class))
+        if classes & GUARDED_COVER_CLASSES:
+            return GuardReason.cover_device_class
     if guarded_label is not None:
-        if guarded_label in entity_labels:
+        if any(label_matches(guarded_label, label) for label in entity_labels):
             return GuardReason.label_on_entity
-        if guarded_label in device_labels:
+        if any(label_matches(guarded_label, label) for label in device_labels):
             return GuardReason.label_on_device
     return None
 

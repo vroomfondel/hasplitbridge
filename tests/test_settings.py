@@ -136,3 +136,35 @@ def test_repr_and_dump_do_not_reveal_secrets(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_broker_variable_names_use_the_upper_cased_satellite_name() -> None:
     assert broker_variable("example", "PASSWORD") == "HASPLITBRIDGE_BROKER_EXAMPLE_PASSWORD"
+
+
+def test_l6_a_token_given_directly_is_stripped_of_whitespace_and_newlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HASPLITBRIDGE_HA_URL", URL)
+    monkeypatch.setenv("HASPLITBRIDGE_HA_TOKEN", "  " + SECRET_TOKEN + "\n")
+    assert Settings().ha_credentials().token.get_secret_value() == SECRET_TOKEN
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["ftp://example.com", "http://", "homeassistant.example.com", "http://user:pw-example@:8123", "http://h:99999"],
+)
+def test_m5_a_url_that_is_not_http_with_a_host_refuses_the_start_without_echoing_it(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("HASPLITBRIDGE_HA_URL", url)
+    monkeypatch.setenv("HASPLITBRIDGE_HA_TOKEN", SECRET_TOKEN)
+    with pytest.raises(SettingsError) as raised:
+        Settings().ha_credentials()
+    assert raised.value.variables == ("HASPLITBRIDGE_HA_URL",)
+    assert "pw-example" not in str(raised.value)
+
+
+def test_io_options_have_defaults_and_are_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().birth_debounce_seconds == 30.0
+    assert Settings().satellite_queue_budget == 1000
+    monkeypatch.setenv("HASPLITBRIDGE_BIRTH_DEBOUNCE_SECONDS", "5")
+    monkeypatch.setenv("HASPLITBRIDGE_SATELLITE_QUEUE_BUDGET", "10")
+    assert (Settings().birth_debounce_seconds, Settings().satellite_queue_budget) == (5.0, 10)
+    monkeypatch.setenv("HASPLITBRIDGE_SATELLITE_QUEUE_BUDGET", "0")
+    with pytest.raises(ValidationError):
+        Settings()

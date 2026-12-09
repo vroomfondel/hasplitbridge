@@ -13,7 +13,9 @@ segment within one satellite.
 
 import math
 import re
+import stat
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -26,12 +28,17 @@ from pydantic import BaseModel
 from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import StrictBool
 from pydantic import StrictFloat
 from pydantic import StrictInt
 from pydantic import StringConstraints
 from pydantic import ValidationError
 from pydantic import field_validator
 from pydantic import model_validator
+
+from hasplitbridge.topics import MAX_TOPIC_LENGTH
+from hasplitbridge.topics import Component
+from hasplitbridge.topics import TopicRoot
 
 # --------------------------------------------------------------------------------------------------------------------
 # Fixed vocabulary
@@ -378,7 +385,7 @@ JsonMapping = Annotated[Mapping[str, JsonValue], AfterValidator(_freeze_mapping)
 # Shared field types
 # --------------------------------------------------------------------------------------------------------------------
 
-NonEmptyStr = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+NonEmptyStr = Annotated[str, StringConstraints(strict=True, min_length=1, pattern=r"\S")]
 """String with at least one non-whitespace character."""
 
 Number = StrictInt | StrictFloat
@@ -480,9 +487,9 @@ class Broker(_Model):
         tls: Whether to use TLS.
     """
 
-    host: Annotated[str, StringConstraints(min_length=1, pattern=r"^\S+$")]
+    host: Annotated[str, StringConstraints(strict=True, min_length=1, pattern=r"^\S+$")]
     port: Annotated[int, Field(strict=True, ge=1, le=65535)]
-    tls: bool = False
+    tls: StrictBool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -560,7 +567,7 @@ class RemoteButton(_Model):
         device: Optional device the command is sent to.
     """
 
-    key: Annotated[str, StringConstraints(pattern=KEY_PATTERN)]
+    key: Annotated[str, StringConstraints(strict=True, pattern=KEY_PATTERN)]
     command: NonEmptyStr
     device: NonEmptyStr | None = None
 
@@ -575,13 +582,15 @@ class GlobalConfig(_Model):
         blocked_services: ``domain.service`` entries that are never called (FR-12).
     """
 
-    topic_prefix: Annotated[str, StringConstraints(pattern=TOPIC_PREFIX_PATTERN)] = "sat"
+    topic_prefix: Annotated[str, StringConstraints(strict=True, pattern=TOPIC_PREFIX_PATTERN)] = "sat"
     guarded_label: NonEmptyStr | None = None
     blocked_domains: Annotated[
-        frozenset[Annotated[str, StringConstraints(pattern=KEY_PATTERN)]], BeforeValidator(_reject_duplicates)
+        frozenset[Annotated[str, StringConstraints(strict=True, pattern=KEY_PATTERN)]],
+        BeforeValidator(_reject_duplicates),
     ] = frozenset()
     blocked_services: Annotated[
-        frozenset[Annotated[str, StringConstraints(pattern=ENTITY_ID_PATTERN)]], BeforeValidator(_reject_duplicates)
+        frozenset[Annotated[str, StringConstraints(strict=True, pattern=ENTITY_ID_PATTERN)]],
+        BeforeValidator(_reject_duplicates),
     ] = frozenset()
 
     def blocks_domain(self, domain: str) -> bool:
@@ -654,7 +663,7 @@ class EntityGrant(_GrantBase):
         data: Script only: fixed variables.
     """
 
-    entity: Annotated[str, StringConstraints(pattern=ENTITY_ID_PATTERN)]
+    entity: Annotated[str, StringConstraints(strict=True, pattern=ENTITY_ID_PATTERN)]
     mode: Mode = Mode.read
     actions: Annotated[tuple[Action, ...], BeforeValidator(_reject_duplicates)] | None = None
     limits: Annotated[tuple[Limit, ...], BeforeValidator(_limits_from_mapping)] = ()
@@ -874,9 +883,9 @@ class ButtonGrant(_GrantBase):
         data: The fixed service data.
     """
 
-    button: Annotated[str, StringConstraints(pattern=KEY_PATTERN)]
+    button: Annotated[str, StringConstraints(strict=True, pattern=KEY_PATTERN)]
     name: NonEmptyStr
-    service: Annotated[str, StringConstraints(pattern=ENTITY_ID_PATTERN)]
+    service: Annotated[str, StringConstraints(strict=True, pattern=ENTITY_ID_PATTERN)]
     data: JsonMapping = Field(default_factory=_empty_mapping)
 
     @property
@@ -905,7 +914,7 @@ class SatelliteConfig(_Model):
     """
 
     path: Path
-    satellite: Annotated[str, StringConstraints(pattern=KEY_PATTERN)]
+    satellite: Annotated[str, StringConstraints(strict=True, pattern=KEY_PATTERN)]
     broker: Broker
     rate_limit: RateLimit | None = None
     grants: tuple[Grant, ...]
@@ -978,35 +987,128 @@ def _format_errors(error: ValidationError) -> str:
     return "; ".join(parts)
 
 
-def _duplicate_key(node: yaml.Node) -> str | None:
-    """Find a mapping key that occurs twice anywhere below a YAML node.
+MAX_CONFIG_FILE_BYTES: int = 1024 * 1024
+"""Largest accepted configuration file (1 MiB); a bigger file is rejected unread."""
+
+MAX_YAML_DEPTH: int = 32
+"""Deepest accepted nesting of mappings and lists in a configuration file."""
+
+MAX_ID_LENGTH: int = 64
+"""Longest accepted grant id and remote button key; keeps every derived topic below the topic length limit."""
+
+_WORST_SUFFIX = "x" * (MAX_ID_LENGTH + 16)
+"""Stand-in for the longest suffix of a satellite entity when the worst-case topic length is checked."""
+
+_STR_TAG = "tag:yaml.org,2002:str"
+_MERGE_KEY = "<<"
+
+
+class _ConfigLoader(yaml.SafeLoader):
+    """Safe YAML loader that resolves plain scalars like the YAML 1.2 core schema, only stricter.
+
+    Plain scalars become booleans only as ``true``/``false`` (``true``, ``True`` or ``TRUE``), integers only
+    as plain decimals without leading zeros, floats only in decimal notation, null as ``null``/``~``/empty. Everything
+    else stays a string: ``yes``, ``no``, ``on``, ``off``, ``010``, ``0x1f``, ``1_0``, ``1:30`` and dates. The
+    merge key ``<<`` and the timestamp type are not resolved at all.
+    """
+
+    yaml_implicit_resolvers: dict[str, list[tuple[str, re.Pattern[str]]]] = {}
+
+
+_ConfigLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
+_ConfigLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)$"), list("-+0123456789")
+)
+_DECIMAL = r"(?:0|[1-9][0-9]*)"
+_EXPONENT = r"(?:[eE][-+]?[0-9]+)"
+_FLOAT = (
+    rf"[-+]?(?:{_DECIMAL}(?:\.[0-9]*{_EXPONENT}?|{_EXPONENT})|\.[0-9]+{_EXPONENT}?)"
+    r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)"
+)
+_ConfigLoader.add_implicit_resolver("tag:yaml.org,2002:float", re.compile(rf"^(?:{_FLOAT})$"), list("-+0123456789."))
+_ConfigLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""]
+)
+
+
+def _event_violation(text: str) -> str | None:
+    """Find anchors, aliases and explicit tags other than ``!!str`` in the event stream.
+
+    Args:
+        text: The YAML text.
+
+    Returns:
+        The reason the file is rejected, or None.
+    """
+    for event in yaml.parse(text, Loader=_ConfigLoader):
+        if isinstance(event, yaml.NodeEvent) and event.anchor is not None:
+            return "anchors and aliases are not supported (write every value out)"
+        tag = getattr(event, "tag", None)
+        if tag is not None and tag != _STR_TAG:
+            return f"explicit tag '{tag}' is not supported (only !!str)"
+    return None
+
+
+def _node_violation(node: yaml.Node, depth: int = 0) -> str | None:
+    """Find a too deep nesting, a merge key or a duplicate mapping key anywhere below a YAML node.
 
     Args:
         node: A composed YAML node.
+        depth: Nesting level of the node.
 
     Returns:
-        The first duplicated scalar key, or None.
+        The reason the file is rejected, or None.
     """
+    if depth > MAX_YAML_DEPTH:
+        return f"nested deeper than {MAX_YAML_DEPTH} levels"
+    children: list[yaml.Node] = []
     if isinstance(node, yaml.MappingNode):
         seen: set[str] = set()
         for key_node, value_node in node.value:
             if isinstance(key_node, yaml.ScalarNode):
+                if key_node.value == _MERGE_KEY or key_node.tag == "tag:yaml.org,2002:merge":
+                    return "merge keys ('<<') are not supported (write every key out)"
                 if key_node.value in seen:
-                    return str(key_node.value)
+                    return f"duplicate key '{key_node.value}'"
                 seen.add(key_node.value)
-            nested = _duplicate_key(value_node)
-            if nested is not None:
-                return nested
+            children.append(value_node)
     elif isinstance(node, yaml.SequenceNode):
-        for item in node.value:
-            nested = _duplicate_key(item)
-            if nested is not None:
-                return nested
+        children.extend(node.value)
+    for child in children:
+        nested = _node_violation(child, depth + 1)
+        if nested is not None:
+            return nested
     return None
 
 
+def _read_text(path: Path) -> str:
+    """Read a regular configuration file of bounded size.
+
+    Args:
+        path: The file; symbolic links are followed.
+
+    Returns:
+        The decoded text.
+
+    Raises:
+        GrantFileError: If the path is not a readable regular file, too large or not UTF-8.
+    """
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise GrantFileError(path, "file", "not a regular file (directory, dangling link or special file)")
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_CONFIG_FILE_BYTES + 1)
+        if len(raw) > MAX_CONFIG_FILE_BYTES:
+            raise GrantFileError(path, "file", f"file is larger than {MAX_CONFIG_FILE_BYTES} bytes")
+        return raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GrantFileError(path, "file", f"cannot read file: {exc}") from exc
+
+
 def _read_yaml(path: Path) -> Mapping[str, object]:
-    """Read a YAML file that must contain a mapping without duplicate keys.
+    """Read a YAML file that must contain a mapping, with strict scalars and without anchors or merge keys.
 
     Args:
         path: The file.
@@ -1015,19 +1117,26 @@ def _read_yaml(path: Path) -> Mapping[str, object]:
         The top-level mapping.
 
     Raises:
-        GrantFileError: If the file cannot be read, is not valid YAML, has duplicate keys or is not a mapping.
+        GrantFileError: If the file cannot be read, is too large, is not valid YAML, uses anchors, aliases, merge
+            keys, explicit tags, duplicate keys or too deep nesting, or is not a mapping.
     """
+    text = _read_text(path)
+    loader = _ConfigLoader(text)
     try:
-        text = path.read_text(encoding="utf-8")
-        node = yaml.compose(text, Loader=yaml.SafeLoader)
-        loaded: object = yaml.safe_load(text)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise GrantFileError(path, "file", f"cannot read file: {exc}") from exc
+        violation = _event_violation(text)
+        if violation is not None:
+            raise GrantFileError(path, "file", violation)
+        node = loader.get_single_node()
+        violation = _node_violation(node) if node is not None else None
+        if violation is not None:
+            raise GrantFileError(path, "file", violation)
+        loaded: object = loader.construct_document(node) if node is not None else None
     except yaml.YAMLError as exc:
         raise GrantFileError(path, "file", f"invalid YAML: {exc}") from exc
-    duplicate = _duplicate_key(node) if node is not None else None
-    if duplicate is not None:
-        raise GrantFileError(path, "file", f"duplicate key '{duplicate}'")
+    except RecursionError as exc:
+        raise GrantFileError(path, "file", "nested too deeply") from exc
+    finally:
+        loader.dispose()
     if not isinstance(loaded, dict):
         raise GrantFileError(path, "top level", "the file must contain a mapping")
     return {str(key): value for key, value in loaded.items()}
@@ -1253,11 +1362,133 @@ def check_global_blocks(satellite: SatelliteConfig, global_config: GlobalConfig,
             raise GrantFileError(satellite.path, _grant_label(index, grant), f"{reason} ({source})")
 
 
-def load_config_dir(directory: Path) -> BridgeConfig:
+GLOBAL_FILE_NAME = "global.yaml"
+"""The only accepted name of the global file."""
+
+_YAML_SUFFIXES = frozenset({".yaml", ".yml"})
+
+
+@dataclass(frozen=True)
+class ConfigFiles:
+    """The files of a configuration directory.
+
+    Attributes:
+        global_path: ``global.yaml`` if present.
+        satellites: Satellite files sorted by name.
+    """
+
+    global_path: Path | None
+    satellites: tuple[Path, ...]
+
+
+def scan_config_dir(directory: Path) -> ConfigFiles:
+    """List the configuration files of a directory; nothing may be skipped silently.
+
+    Rules for every entry:
+
+    * Names starting with ``.`` are ignored (container platforms mount ConfigMaps and Secrets with ``..data`` links
+      and ``..<timestamp>`` directories). The visible entries of such a mount are symbolic links to regular files,
+      which are followed.
+    * ``global.yaml`` is the global file. It must be a regular file (or a link to one), otherwise loading fails.
+    * A file that only differs from it in case or in ``.yml`` (``Global.yaml``, ``global.YAML``, ``global.yml``) is a
+      misnamed global file and is rejected, because silently treating it as a satellite or ignoring it would lose
+      the blocks.
+    * ``*.yaml`` and ``*.yml`` (suffix compared case-insensitively) are satellite files; a directory or a dangling
+      link with such a name fails when it is read.
+    * Other sub-directories are ignored.
+    * Any other entry (``b.yaml.bak``, ``notes.txt``) is rejected.
+
+    Args:
+        directory: The configuration directory.
+
+    Returns:
+        The global file and the satellite files.
+
+    Raises:
+        GrantFileError: If the directory cannot be listed, a misnamed global file or a foreign entry is present.
+    """
+    try:
+        entries = sorted(directory.iterdir(), key=lambda item: item.name)
+    except OSError as exc:
+        raise GrantFileError(directory, "directory", f"cannot list directory: {exc}") from exc
+    global_path: Path | None = None
+    satellites: list[Path] = []
+    for entry in entries:
+        name = entry.name
+        if name.startswith("."):
+            continue
+        if name == GLOBAL_FILE_NAME:
+            global_path = entry
+        elif name.casefold() in {GLOBAL_FILE_NAME, "global.yml"}:
+            raise GrantFileError(entry, "file", f"misnamed global file, the name must be exactly '{GLOBAL_FILE_NAME}'")
+        elif Path(name).suffix.casefold() in _YAML_SUFFIXES:
+            satellites.append(entry)
+        elif not entry.is_dir():
+            raise GrantFileError(entry, "file", "not a configuration file (expected *.yaml or *.yml); remove it")
+    return ConfigFiles(global_path=global_path, satellites=tuple(satellites))
+
+
+def _check_topics(path: Path, root: TopicRoot, grants: tuple[Grant, ...]) -> None:
+    """Check that every grant yields valid topics of bounded length below the satellite's root.
+
+    Args:
+        path: The satellite file.
+        root: The topic root of the satellite.
+        grants: The validated grants.
+
+    Raises:
+        GrantFileError: If a grant id or remote button key is too long or a topic cannot be built.
+    """
+    for index, grant in enumerate(grants):
+        keys = [grant.grant_id]
+        if isinstance(grant, EntityGrant):
+            keys.extend(button.key for button in grant.buttons or ())
+        for key in keys:
+            if len(key) > MAX_ID_LENGTH:
+                raise GrantFileError(
+                    path, _grant_label(index, grant), f"'{key}' is longer than {MAX_ID_LENGTH} characters"
+                )
+        object_id = f"hasplitbridge_{root.name}_{grant.grant_id}_{_WORST_SUFFIX}"
+        try:
+            topics = (
+                root.discovery_config(Component.BINARY_SENSOR, object_id),
+                root.command(grant.grant_id, f"button_{'x' * MAX_ID_LENGTH}"),
+                root.state(grant.grant_id, "availability"),
+            )
+        except ValueError as exc:
+            raise GrantFileError(path, _grant_label(index, grant), f"invalid topic: {exc}") from exc
+        if any(len(topic) > MAX_TOPIC_LENGTH for topic in topics):
+            raise GrantFileError(path, _grant_label(index, grant), "topics derived from this grant would be too long")
+
+
+def _topic_root(satellite: SatelliteConfig, global_config: GlobalConfig, global_path: Path | None) -> TopicRoot:
+    """Build and validate the topic root of a satellite.
+
+    Args:
+        satellite: The satellite configuration.
+        global_config: The global configuration (``topic_prefix``).
+        global_path: Path of the global file for the message, None if defaults are used.
+
+    Returns:
+        The topic root.
+
+    Raises:
+        GrantFileError: If prefix and satellite name do not give a valid, short enough topic root.
+    """
+    try:
+        return TopicRoot(global_config.topic_prefix, satellite.satellite)
+    except ValueError as exc:
+        origin = f"topic_prefix of {global_path}" if global_path is not None else "the default topic_prefix"
+        raise GrantFileError(satellite.path, "satellite", f"invalid topic root ({exc}); see {origin}") from exc
+
+
+def load_config_dir(directory: Path, allow_no_satellites: bool = False) -> BridgeConfig:
     """Load a whole configuration directory.
 
     Args:
-        directory: Directory with an optional ``global.yaml`` and one YAML file per satellite.
+        directory: Directory with an optional ``global.yaml`` and one YAML file per satellite (see
+            :func:`scan_config_dir` for what is accepted and rejected).
+        allow_no_satellites: Accept a directory without satellite files (for ``suggest``).
 
     Returns:
         The validated configuration with global blocks applied.
@@ -1267,19 +1498,13 @@ def load_config_dir(directory: Path) -> BridgeConfig:
     """
     if not directory.is_dir():
         raise GrantFileError(directory, "directory", "not a directory")
-    global_path = directory / "global.yaml"
-    has_global = global_path.is_file()
-    global_config = load_global(global_path) if has_global else GlobalConfig()
-    files = sorted(
-        item
-        for item in directory.iterdir()
-        if item.is_file() and item.suffix in {".yaml", ".yml"} and item.name != "global.yaml"
-    )
-    if not files:
+    found = scan_config_dir(directory)
+    global_config = load_global(found.global_path) if found.global_path is not None else GlobalConfig()
+    if not found.satellites and not allow_no_satellites:
         raise GrantFileError(directory, "directory", "no satellite file (*.yaml, *.yml) found")
     satellites: list[SatelliteConfig] = []
     names: dict[str, Path] = {}
-    for file in files:
+    for file in found.satellites:
         satellite = load_satellite(file)
         if satellite.satellite in names:
             raise GrantFileError(
@@ -1288,8 +1513,7 @@ def load_config_dir(directory: Path) -> BridgeConfig:
                 f"duplicate satellite name '{satellite.satellite}', first used in {names[satellite.satellite]}",
             )
         names[satellite.satellite] = file
-        check_global_blocks(satellite, global_config, global_path if has_global else None)
+        _check_topics(file, _topic_root(satellite, global_config, found.global_path), satellite.grants)
+        check_global_blocks(satellite, global_config, found.global_path)
         satellites.append(satellite)
-    return BridgeConfig(
-        global_config=global_config, global_path=global_path if has_global else None, satellites=tuple(satellites)
-    )
+    return BridgeConfig(global_config=global_config, global_path=found.global_path, satellites=tuple(satellites))

@@ -43,6 +43,7 @@ from hasplitbridge.textgen import acl_output
 from hasplitbridge.textgen import load_for_suggest
 from hasplitbridge.textgen import parse_satellite_users
 from hasplitbridge.textgen import satellite_yaml_output
+from hasplitbridge.textgen import validate_plans
 
 app = typer.Typer(
     name="hasplitbridge",
@@ -122,12 +123,14 @@ def _load_config(directory: Path) -> BridgeConfig:
         directory: The configuration directory.
 
     Returns:
-        The validated configuration.
+        The validated configuration; collisions between the satellite entities of one satellite are rejected too.
     """
     try:
-        return load_config_dir(directory)
+        loaded = load_config_dir(directory)
+        validate_plans(loaded)
     except GrantFileError as exc:
         _fail(str(exc))
+    return loaded
 
 
 def _load_main_instance(global_config: GlobalConfig) -> MainInstanceView:
@@ -178,7 +181,12 @@ def _read_main_instance(global_config: GlobalConfig) -> MainInstanceView:
 @app.command(
     help=(
         "Check the grants against the main instance (read-only, no service is called). Findings are 'problem' "
-        "(always exit code 1) or 'notice' (reported, exit code 0 unless --strict)."
+        "(always exit code 1) or 'notice' (reported, exit code 0 unless --strict). Problems: entity_missing, "
+        "source_not_offered, activity_not_offered, option_not_offered, fan_mode_not_offered, preset_mode_not_offered, "
+        "limit_exceeds_entity, limit_disjoint, action_unsupported, guarded_label_unknown. Notices: entity_unavailable, "
+        "list_not_reported, guarded_controllable, guarded_display_only, blocked_action_dropped, "
+        "block_matches_nothing, free_button_service_domain, free_button_target_unresolved, cover_class_unknown, "
+        "cover_position_reaches_end."
     )
 )
 def check(
@@ -198,7 +206,13 @@ def check(
     """
     loaded = _load_config(config)
     view = _read_main_instance(loaded.global_config)
-    findings = check_config(loaded, view.snapshots, view.guards)
+    findings = check_config(
+        loaded,
+        view.snapshots,
+        view.guards,
+        guarded_label_known=view.guarded_label_known,
+        device_classes=view.device_classes,
+    )
     names = [satellite.satellite for satellite in loaded.satellites]
     typer.echo(render_json(findings, names) if as_json else render_report(findings, names), nl=False)
     code = exit_code(findings, strict)

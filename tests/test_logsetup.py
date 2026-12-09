@@ -10,6 +10,7 @@ from loguru import logger
 from hasplitbridge.commands import CommandLogRecord
 from hasplitbridge.commands import RejectionReason
 from hasplitbridge.commands import Result
+from hasplitbridge.logsetup import LogBudget
 from hasplitbridge.logsetup import command_message
 from hasplitbridge.logsetup import configure_logging
 from hasplitbridge.logsetup import describe_error
@@ -100,3 +101,24 @@ def test_the_level_filters_output() -> None:
         reset_logging()
     assert len(lines) == 1
     assert "loud" in lines[0]
+
+
+def test_a_log_budget_allows_a_burst_refills_and_counts_what_it_suppressed() -> None:
+    clock = [0.0]
+    budget = LogBudget(2, 1.0, lambda: clock[0])
+    assert [budget.allow() for _ in range(4)] == [(True, 0), (True, 0), (False, 0), (False, 0)]
+    clock[0] = 1.0
+    assert budget.allow() == (True, 2)
+    assert budget.allow() == (False, 0)
+    assert budget.take_suppressed() == 1
+    assert budget.take_suppressed() == 0
+
+
+def test_a_rejected_command_can_be_logged_at_debug() -> None:
+    lines: list[str] = []
+    configure_logging("DEBUG", False, [], lines.append)
+    try:
+        log_command(RECORD, rejected_level="DEBUG")
+    finally:
+        reset_logging()
+    assert "| DEBUG " in lines[0]

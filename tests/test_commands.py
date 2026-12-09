@@ -534,14 +534,15 @@ NUMBER = "number.example_level"
 
 
 def test_number_limits_and_service_domain() -> None:
-    plan = plan_of(grant(NUMBER, limits={"value": [5, 15]}), grant("input_number.example_level"))
+    plan = plan_of(grant(NUMBER, limits={"value": [5, 15]}), grant("input_number.example_helper"))
     snaps = {NUMBER: snap(NUMBER, "1", min=0, max=10)}
     assert ok(run(plan, NUMBER, "set", "5", snaps)) == ("number.set_value", NUMBER, {"value": 5})
     assert ok(run(plan, NUMBER, "set", "10", snaps))[2] == {"value": 10}
     assert ok(run(plan, NUMBER, "set", "7.25", snaps))[2] == {"value": 7.25}
     bad(run(plan, NUMBER, "set", "4.99", snaps), Reason.value_out_of_range)
     bad(run(plan, NUMBER, "set", "10.01", snaps), Reason.value_out_of_range)
-    assert ok(run(plan, "input_number.example_level", "set", "3"))[0] == "input_number.set_value"
+    helper = {"input_number.example_helper": snap("input_number.example_helper", "1", min=0, max=10)}
+    assert ok(run(plan, "input_number.example_helper", "set", "3", helper))[0] == "input_number.set_value"
 
 
 @pytest.mark.parametrize(
@@ -556,7 +557,7 @@ SELECT_SNAP = snap(SELECT, "a", options=["a", "b", "c", "{{ 1 + 1 }}"])
 
 
 def test_select_option_must_be_in_entity_options_and_grant_list() -> None:
-    plan = plan_of(grant(SELECT, options=["a", "b", "x"]), grant("input_select.example_mode"))
+    plan = plan_of(grant(SELECT, options=["a", "b", "x"]), grant("input_select.example_helper"))
     snaps = {SELECT: SELECT_SNAP}
     assert ok(run(plan, SELECT, "set", "a", snaps)) == ("select.select_option", SELECT, {"option": "a"})
     bad(run(plan, SELECT, "set", "c", snaps), Reason.value_out_of_range)
@@ -571,10 +572,10 @@ def test_select_option_must_be_in_entity_options_and_grant_list() -> None:
         ok(
             run(
                 plan,
-                "input_select.example_mode",
+                "input_select.example_helper",
                 "set",
                 "a",
-                {"input_select.example_mode": snap("input_select.example_mode", "a", options=["a"])},
+                {"input_select.example_helper": snap("input_select.example_helper", "a", options=["a"])},
             )
         )[0]
         == "input_select.select_option"
@@ -624,9 +625,9 @@ def test_button_invalid_payloads(payload: bytes) -> None:
 
 
 def test_button_and_input_button() -> None:
-    plan = plan_of(grant("button.example_press"), grant("input_button.example_press"))
+    plan = plan_of(grant("button.example_press"), grant("input_button.example_helper"))
     assert ok(run(plan, "button.example_press", "set", "PRESS")) == ("button.press", "button.example_press", {})
-    assert ok(run(plan, "input_button.example_press", "set", "PRESS"))[0] == "input_button.press"
+    assert ok(run(plan, "input_button.example_helper", "set", "PRESS"))[0] == "input_button.press"
 
 
 def test_scene_activate() -> None:
