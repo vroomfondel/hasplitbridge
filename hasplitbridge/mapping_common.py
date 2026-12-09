@@ -1,0 +1,175 @@
+"""Building blocks shared by all discovery builders (pure).
+
+The common part of every discovery payload is built here: name, ``unique_id``, ``default_entity_id``, ``device``,
+``origin`` and the two-topic availability.
+
+How Home Assistant composes the displayed name (from reading the documentation, not from a running instance): MQTT
+entities have ``has_entity_name`` set, so the entity is shown as ``<device name> <name>``. The bridge always sends a
+device, so a satellite entity named ``Ceiling`` on the default device is shown as ``Bridge example Ceiling``. The
+``name`` is therefore only the entity part: the grant's ``name``, else the friendly name of the main entity, else the
+entity id. Naming the device after the entity and sending ``name: null`` would give the bare name, but that needs one
+device per entity and is left to decomposed grants that have a device of their own.
+"""
+
+import re
+import unicodedata
+
+from hasplitbridge.grants import JsonValue
+from hasplitbridge.hamodel import STATE_UNAVAILABLE
+from hasplitbridge.hamodel import STATE_UNKNOWN
+from hasplitbridge.hamodel import EntitySnapshot
+from hasplitbridge.mapping_types import GrantPlan
+from hasplitbridge.mapping_types import SatelliteEntity
+from hasplitbridge.mapping_types import StateChannel
+from hasplitbridge.topics import PAYLOAD_OFFLINE
+from hasplitbridge.topics import PAYLOAD_ONLINE
+
+ORIGIN_NAME = "hasplitbridge"
+"""Value of ``origin.name`` and of the device manufacturer."""
+
+PAYLOAD_RESET = "None"
+"""Payload that resets the state of an MQTT entity to ``unknown`` (documented for the platforms that use it)."""
+
+MAX_NAME_LENGTH = 255
+"""Longest name sent to the satellite, in characters."""
+
+type Config = dict[str, JsonValue]
+"""A discovery payload under construction."""
+
+
+def slug(text: str) -> str:
+    """Reduce a name to ``[a-z0-9_]+`` for an identifier.
+
+    Args:
+        text: Any display name.
+
+    Returns:
+        The lower-case ASCII slug, ``device`` if nothing remains.
+    """
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "_", ascii_text.lower()).strip("_") or "device"
+
+
+def clean_text(text: str) -> str:
+    """Make a foreign name safe for a payload: printable characters only, trimmed, capped.
+
+    Args:
+        text: The name.
+
+    Returns:
+        The cleaned name, possibly empty.
+    """
+    printable = "".join(char for char in text if char.isprintable())
+    return printable.strip()[:MAX_NAME_LENGTH]
+
+
+def is_available(snapshot: EntitySnapshot | None) -> bool:
+    """Tell whether a grant's entity is available on the main instance.
+
+    Args:
+        snapshot: The state, or None if the entity is absent.
+
+    Returns:
+        False if the entity is absent or ``unavailable``; ``unknown`` counts as available with an unknown state.
+    """
+    return snapshot is not None and snapshot.state != STATE_UNAVAILABLE
+
+
+def known_state(snapshot: EntitySnapshot) -> str | None:
+    """Return the state string unless it is ``unknown``.
+
+    Args:
+        snapshot: An available entity's state.
+
+    Returns:
+        The state, or None for ``unknown``.
+    """
+    return None if snapshot.state == STATE_UNKNOWN else snapshot.state
+
+
+def availability_payload(snapshot: EntitySnapshot | None) -> str:
+    """Build the payload of the per-grant availability topic.
+
+    Args:
+        snapshot: The state, or None if the entity is absent.
+
+    Returns:
+        ``online`` or ``offline``.
+    """
+    return PAYLOAD_ONLINE if is_available(snapshot) else PAYLOAD_OFFLINE
+
+
+def display_name(plan: GrantPlan, snapshot: EntitySnapshot | None) -> str:
+    """Choose the entity name: the grant's name, else the friendly name, else the entity id.
+
+    Args:
+        plan: The grant plan.
+        snapshot: The state, if present.
+
+    Returns:
+        The name.
+    """
+    candidates: list[str | None] = [plan.grant.name]
+    candidates.append(None if snapshot is None else snapshot.friendly_name)
+    candidates.append(plan.main_entity_id)
+    candidates.append(plan.grant_id)
+    for candidate in candidates:
+        if candidate is not None and clean_text(candidate):
+            return clean_text(candidate)
+    return plan.grant_id
+
+
+def device_name(plan: GrantPlan) -> str:
+    """Choose the device name: the grant's ``device``, else ``Bridge <satellite>``.
+
+    Args:
+        plan: The grant plan.
+
+    Returns:
+        The device name.
+    """
+    chosen = clean_text(plan.grant.device) if plan.grant.device is not None else ""
+    return chosen or f"Bridge {plan.context.satellite}"
+
+
+def device_block(plan: GrantPlan) -> JsonValue:
+    """Build the ``device`` block.
+
+    Args:
+        plan: The grant plan.
+
+    Returns:
+        ``{identifiers, manufacturer, name}``.
+    """
+    name = device_name(plan)
+    identifier = f"{ORIGIN_NAME}_{plan.context.satellite}_{slug(name)}"
+    return {"identifiers": (identifier,), "manufacturer": ORIGIN_NAME, "name": name}
+
+
+def base_config(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
+    """Build the part of a discovery payload that every platform has.
+
+    The availability is a list of two topics with ``availability_mode: all``: the bridge status (last will) and the
+    per-grant availability. A free button has only the bridge status.
+
+    Args:
+        plan: The grant plan.
+        entity: The satellite entity.
+        snapshot: The state of the main entity, if present.
+
+    Returns:
+        A new dict with ``name``, ``unique_id``, ``default_entity_id``, ``device``, ``origin``, ``availability`` and
+        ``availability_mode``.
+    """
+    availability: list[JsonValue] = [{"topic": plan.context.root.bridge_status}]
+    if plan.main_entity_id is not None:
+        availability.append({"topic": plan.state_topic(StateChannel.availability)})
+    return {
+        "name": display_name(plan, snapshot),
+        "unique_id": entity.unique_id,
+        "default_entity_id": entity.default_entity_id,
+        "device": device_block(plan),
+        "origin": {"name": ORIGIN_NAME, "sw_version": plan.context.bridge_version},
+        "availability": tuple(availability),
+        "availability_mode": "all",
+    }
