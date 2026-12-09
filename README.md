@@ -151,8 +151,14 @@ Credentials (the Home Assistant token, MQTT passwords) are read only from enviro
 | `HASPLITBRIDGE_SECRETS_DIR`                 | no                         |         | Directory with one file per variable name (see below).                              |
 | `HASPLITBRIDGE_LOG_LEVEL`                   | no                         | `INFO`  | `TRACE`, `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`.                         |
 | `HASPLITBRIDGE_LOG_JSON`                    | no                         | `false` | Write JSON lines instead of text; command fields become structured extras.          |
+| `HASPLITBRIDGE_BIRTH_DEBOUNCE_SECONDS`      | no                         | `30`    | Minimum seconds between two full reconciliations after a satellite's birth message. |
+| `HASPLITBRIDGE_SATELLITE_QUEUE_BUDGET`      | no                         | `1000`  | Messages of one satellite waiting for the worker; newer ones beyond it are dropped. |
 
 Every value is looked up in this order: the variable itself, the file named by the variable with the suffix `_FILE`, a file named exactly like the variable inside `HASPLITBRIDGE_SECRETS_DIR` (the way container platforms mount secrets: one file per variable). Surrounding whitespace in a file is stripped. An unreadable or empty file counts as missing.
+
+`HASPLITBRIDGE_HA_URL` must be an `http://` or `https://` URL with a host, otherwise the start is refused (the message names the variable, never the URL, which may carry a password). A token given directly in the environment is stripped of surrounding whitespace and newlines like one read from a file. At start-up the bridge warns once if the URL is `http://` (the token then travels unencrypted) or if `HASPLITBRIDGE_HA_VERIFY_TLS` is `false`.
+
+Proxies: the WebSocket client of the main-instance connection (the `websockets` library behind `somestuff-hassstuff`) picks up the standard proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, lower case as well) and offers no switch to turn that off. The access token is sent through such a proxy. Set `NO_PROXY` to the host of the main instance if the connection must be direct.
 
 The start is refused, naming the VARIABLE and never a value, if the URL, the token or the user or password of any satellite in the configuration directory is missing, or if a grant file is invalid. All secrets are held as `SecretStr` and are removed from every log line (the token and the passwords are replaced by `***`, tracebacks never show variable values).
 
