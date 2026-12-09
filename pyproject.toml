@@ -1,0 +1,92 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+packages = ["hasplitbridge"]
+
+[project]
+name = "hasplitbridge"
+dynamic = ["version"]
+authors = [
+  { name="Henning Thieß", email="ht@xomox.cc" },
+]
+description = "Deny-by-default bridge that exposes granted Home Assistant entities to per-person satellite instances over MQTT"
+readme = "README_pypi.md"
+requires-python = ">=3.14"
+license-files = ["LICENSE.md"]
+
+keywords = ["home assistant", "mqtt", "bridge", "access control", "home automation", "websocket"]
+# https://pypi.org/classifiers/
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+
+    "Topic :: Home Automation",
+    "Topic :: Internet",
+
+    "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)",
+    "Operating System :: OS Independent",
+]
+
+dependencies = [
+    'mqttstuff>=0.0.12',
+    'somestuff-hassstuff>=0.2.1',
+    'pydantic>=2.14',
+    'pydantic-settings>=2.16',
+    'PyYAML>=6.0.3',
+    'typer>=0.27',
+    'loguru>=0.8.0',
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.17.3",                 # lint + format (import sort, docstrings, style)
+    "mypy>=2.4.1",
+    "types-PyYAML>=6.0.12",
+    "pytest>=9.2.0",
+    "pre-commit>=4.7.0",
+    "hatch",                        # build + version lookup (make pypibuild)
+    "PyGithub",                     # repo_scripts/update_badge.py (type-checked)
+]
+
+[project.scripts]
+hasplitbridge = "hasplitbridge.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/vroomfondel/hasplitbridge"
+Repository = "https://github.com/vroomfondel/hasplitbridge"
+Issues = "https://github.com/vroomfondel/hasplitbridge/issues"
+
+[tool.hatch.version]
+path = "hasplitbridge/__init__.py"
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W", "D"]
+
+[tool.ruff.lint.isort]
+force-single-line = true   # project rule: one import per line
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Tests are named after what they check; a docstring per test function adds nothing.
+"tests/**" = ["D100", "D101", "D102", "D103", "D104", "D105", "D107"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["hasplitbridge", "tests", "repo_scripts"]
+exclude = ["\\.venv"]
+warn_unreachable = true

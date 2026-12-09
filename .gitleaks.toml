@@ -1,0 +1,12 @@
+[extend]
+  useDefault = true
+
+# Local override files are git-ignored but present in the working tree, so
+# `gitleaks --no-git` would flag them.
+[allowlist]
+  paths = [
+    '''\.local$''',
+    '''\.local\.[^/]+$''',
+    '''(^|/)\.mypy_cache/''',
+    '''(^|/)\.ruff_cache/'''
+  ]
