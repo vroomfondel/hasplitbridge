@@ -276,24 +276,53 @@ For `script`, the fixed `data` from the grant is passed as variables. Variables 
 `media_player` (decomposed, US-007). The parts are chosen with `parts`; parts that are not chosen do not exist in the
 satellite:
 
-| Part       | Entity in the satellite | Service on the main instance                                        | Limit key      |
-|------------|-------------------------|---------------------------------------------------------------------|----------------|
-| `power`    | `switch`                | `media_player.turn_on`, `media_player.turn_off`                     |                |
-| `playback` | `button`s               | `media_player.media_play`, `media_pause`, `media_stop`, and similar |                |
-| `volume`   | `number`                | `media_player.volume_set`                                           | `volume_level` |
-| `mute`     | `switch`                | `media_player.volume_mute`                                          |                |
-| `source`   | `select`                | `media_player.select_source`; allowed values from `sources`         |                |
-| `title`    | `sensor`                | display only                                                        |                |
-| `state`    | `sensor`                | display only                                                        |                |
+| Part       | Satellite entity (suffix)                                    | Command channel                             | Service on the main instance                                                                                      | Limit key      |
+|------------|--------------------------------------------------------------|---------------------------------------------|-------------------------------------------------------------------------------------------------------------------|----------------|
+| `power`    | `switch` (`power`)                                           | `set_power`                                 | `media_player.turn_on` for `ON`, `media_player.turn_off` for `OFF`                                                |                |
+| `playback` | five `button`s (`play`, `pause`, `stop`, `next`, `previous`) | `play`, `pause`, `stop`, `next`, `previous` | `media_player.media_play`, `media_pause`, `media_stop`, `media_next_track`, `media_previous_track` for `PRESS`    |                |
+| `volume`   | `number` (`volume`)                                          | `set_volume`                                | `media_player.volume_set` with `volume_level`                                                                     | `volume_level` |
+| `mute`     | `switch` (`mute`)                                            | `set_mute`                                  | `media_player.volume_mute` with `is_volume_muted`: `ON` is true, `OFF` is false                                   |                |
+| `source`   | `select` (`source`)                                          | `set_source`                                | `media_player.select_source` with `source`; allowed values from `sources`, narrowed to the entity's `source_list` |                |
+| `title`    | `sensor` (`title`)                                           | none                                        | display only (attribute `media_title`)                                                                            |                |
+| `state`    | `sensor` (`state`)                                           | none                                        | display only (the state text)                                                                                     |                |
+
+All entities of one grant hang on ONE satellite device (named by `device`, else `name`, else the friendly name of the
+entity, else the entity id; the identifier derives from the grant id, so two media players never merge). The entity name
+is the part label (`Power`, `Play`, ..., `State`). Topics are `<root>/state/<grant_id>/<channel>` (state channels
+`power`, `volume`, `mute`, `source`, `title`, `state`) and `<root>/cmd/<grant_id>/<channel>`. Command payloads: `ON` or
+`OFF` (power, mute), `PRESS` (buttons), a plain decimal (volume: grant limit within 0 to 1, rejected outside, never
+clamped), an exact source string. The power switch shows `OFF` for the main states `off` and `standby`, else `ON`
+(`unknown` resets it). The volume number is reset instead of clamped if the main level lies outside the grant limit. The
+`source` options are the grant's `sources` (grant order) intersected with the entity's `source_list`; without a state
+snapshot they are the grant's list. A media route carries no entry of the `Action` set, so the log shows no action name
+for a media command.
 
 The limit `volume_level` is a number from 0 to 1.
 
-`remote` (decomposed, US-008):
+`remote` (decomposed, US-008). One grant yields one satellite device (named by `device`, else `name`, else the friendly
+name of the entity, else the entity id; its identifier derives from the grant, so two hubs never merge unless the grant
+names the same `device`):
 
-| Element      | Entity in the satellite | Service on the main instance                                        |
-|--------------|-------------------------|---------------------------------------------------------------------|
-| `activities` | `select`                | `remote.turn_on` with the chosen activity; allowed values from list |
-| `buttons`    | one `button` per entry  | `remote.send_command` with `command` and, if given, `device`        |
+| Element      | Entity in the satellite                          | Suffix             | Service on the main instance                                        |
+|--------------|--------------------------------------------------|--------------------|---------------------------------------------------------------------|
+| `activities` | `select` named `Activity`, options in file order | `activity`         | `remote.turn_on` with the chosen activity; allowed values from list |
+| `buttons`    | one `button` per entry, named from the key       | `button_<key>`     | `remote.send_command` with `command` and, if given, `device`        |
+| display      | `binary_sensor` `Power` (device class `power`)   | `power`            | display only: `on` is `ON`, `off` is `OFF`, anything else unknown   |
+| display      | `sensor` `Current activity`                      | `current_activity` | display only: the `current_activity` attribute                      |
+
+- The power sensor always exists, so a remote grant is never invisible and shows unavailability. The activity sensor
+  exists only where there is no activity select (read mode, or nothing listed); the select shows the running activity
+  itself: its state is the `current_activity` attribute if it is one of the offered options, else unknown.
+- Read mode, and control mode with nothing listed, have no command topic at all.
+- Commands: the select takes one option string that must equal a listed activity byte for byte (no case folding, no
+  trimming, no normalisation); a string that is not listed is `value_out_of_range`, as for `select`, and a payload that
+  is not printable text is `invalid_payload`. A button takes exactly `PRESS`; the `command` and `device` are the
+  grant's, never the message's. Each button has its own command topic `<root>/cmd/<grant_id>/button_<key>`; the activity
+  select listens on `set_activity`.
+- The grant's activity list is authoritative for what is offered and accepted; the `activity_list` attribute of the
+  entity is not consulted at command time (a call for an activity the entity lacks fails on the main instance).
+- There is no way to switch the hub off: the grant file has no key for it. An operator who needs it grants a free
+  button with a fixed service.
 
 Free button (`button:` entry): calls the fixed `service` with the fixed `data` from the entry. Both come from the grant
 file only (FR-7). The service is matched against `blocked_services` (FR-12).
@@ -791,6 +820,24 @@ Two statements that the first draft marked as unverified were checked on 2026-12
    | scene         | none                   | command_topic                                                                | command_topic optional (a scene without it does nothing, so it is created only when activatable); payload_on defaults to ON; no state topic                                                                                                           |
    | sensor        | state_topic            | none                                                                         | options requires device_class enum and excludes unit and state_class; None payload resets to unknown                                                                                                                                                  |
    | binary_sensor | state_topic            | none                                                                         | payloads ON/OFF; device_class lock means ON is unlocked                                                                                                                                                                                               |
+
+9. **Universal Media Player options (US-013).** Read from https://www.home-assistant.io/integrations/universal/ (source:
+   `home-assistant.io`, `current` branch, `source/_integrations/universal.markdown`) on 2026-12-09; documentation
+   reading, not a running instance.
+   - `commands` take action calls: `action`, `target`, `data` (or a list of actions); command names include `turn_on`,
+     `turn_off`, `select_source`, `volume_set`, `volume_up`, `volume_down`, `volume_mute`, `media_play`, `media_pause`,
+     `media_stop`, `media_previous_track`, `media_next_track`, `play_media`. The page's examples use the variables
+     `{{ source }}` (`select_source`) and `{{ volume_level }}` (`volume_set`).
+   - `volume_mute`: the page says it "should toggle the mute setting" and lists no variable for it. The variable name
+     `is_volume_muted` that the generated package tests is NOT on the page; it is assumed from the attribute name and
+     must be checked in the pilot.
+   - `attributes` map a name to a bare entity id (its state) or `entity_id|attribute`, for example `is_volume_muted`,
+     `state`, `source`, `source_list` and `volume_level`; "most, if not all" media player attributes can be overridden.
+     `media_title` is not among the examples, so overriding it is assumed.
+   - `state` should be given together with `turn_on` and `turn_off`; `is_volume_muted` with `volume_mute`; `source` and
+     `source_list` with `select_source`. `is_volume_muted` should be true or the on state when muted.
+   - `name` is required; `unique_id`, `device_class`, `children`, `state_template` and `active_child_template` are
+     optional. A player without `children` is allowed by the schema description; this was not run.
 
 ## Success criteria
 
