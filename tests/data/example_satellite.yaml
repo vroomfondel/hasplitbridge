@@ -1,0 +1,30 @@
+satellite: example
+broker: {host: broker.example.com, port: 8883, tls: true}
+rate_limit: {count: 60, seconds: 60}
+grants:
+  - entity: light.example_ceiling
+    mode: control
+  - entity: climate.example_room
+    mode: control
+    actions: [set_temperature]
+    limits:
+      temperature: [18, 23]
+    rate_limit: {count: 10, seconds: 60}
+  - entity: sensor.example_temperature
+  - entity: media_player.example_tv
+    mode: control
+    parts: [power, playback, volume, source, title]
+    limits:
+      volume_level: [0, 0.6]
+    sources: [HDMI 1, HDMI 2]
+  - entity: remote.example_hub
+    mode: control
+    activities: [Watch TV, Music]
+    buttons:
+      volume_up: {command: VOLUME_UP}
+  - entity: script.example_good_night
+    mode: control
+  - button: example_rest_action
+    name: Example
+    service: rest_command.example
+    data: {level: 2}
