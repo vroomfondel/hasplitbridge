@@ -1,0 +1,18 @@
+# Dockerfile-specific ignore file: Docker BuildKit and Podman/Buildah use it in
+# preference to .dockerignore. Allowlist: only what the Dockerfile COPYs.
+# (pyproject.toml references README_pypi.md + LICENSE.md; hatchling needs them for `pip install .`)
+# Everything else (tests, docs, repo_scripts, .venv, .git, ...) is excluded by the leading `*`.
+*
+!pyproject.toml
+!README_pypi.md
+!LICENSE.md
+!hasplitbridge
+!hasplitbridge/**
+
+# Never ship these, even under an allowed path
+**/__pycache__
+**/*.py[cod]
+**/*.local
+**/*.local.*
+**/.env
+**/.env.*
