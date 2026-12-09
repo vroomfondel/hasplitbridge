@@ -11,7 +11,6 @@ from hasplitbridge.grants import JsonValue
 from hasplitbridge.grants import Mode
 from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping import SatellitePlan
-from hasplitbridge.mapping import decomposed_entities
 from hasplitbridge.mapping import entity_discovery
 from hasplitbridge.mapping_types import COMMAND_TOPIC_KEYS
 from hasplitbridge.mapping_types import FORBIDDEN_DISCOVERY_KEYS
@@ -1021,15 +1020,6 @@ def test_plan_rejects_a_context_of_another_satellite() -> None:
     )
     with pytest.raises(ValueError, match="does not belong"):
         build_plan(config, context(), {})
-
-
-def test_media_player_and_remote_are_not_implemented() -> None:
-    with pytest.raises(NotImplementedError, match="media_player"):
-        plan_of(grant("media_player.example_tv", parts=["power"]))
-    with pytest.raises(NotImplementedError, match="remote"):
-        plan_of(grant("remote.example_hub", Mode.read))
-    with pytest.raises(NotImplementedError):
-        decomposed_entities(grant("remote.example_hub", Mode.read), context(), None, frozenset())
 
 
 # ---- serialisation --------------------------------------------------------------------------------------------------

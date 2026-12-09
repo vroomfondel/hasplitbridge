@@ -63,6 +63,29 @@ from hasplitbridge.mapping_fan import fan_discovery
 from hasplitbridge.mapping_fan import fan_states
 from hasplitbridge.mapping_light import light_discovery
 from hasplitbridge.mapping_light import light_states
+from hasplitbridge.mapping_media import button_discovery as media_button_discovery
+from hasplitbridge.mapping_media import media_entities
+from hasplitbridge.mapping_media import mute_discovery as media_mute_discovery
+from hasplitbridge.mapping_media import mute_states as media_mute_states
+from hasplitbridge.mapping_media import no_states as media_no_states
+from hasplitbridge.mapping_media import power_discovery as media_power_discovery
+from hasplitbridge.mapping_media import power_states as media_power_states
+from hasplitbridge.mapping_media import source_discovery as media_source_discovery
+from hasplitbridge.mapping_media import source_states as media_source_states
+from hasplitbridge.mapping_media import state_discovery as media_state_discovery
+from hasplitbridge.mapping_media import state_states as media_state_states
+from hasplitbridge.mapping_media import title_discovery as media_title_discovery
+from hasplitbridge.mapping_media import title_states as media_title_states
+from hasplitbridge.mapping_media import volume_discovery as media_volume_discovery
+from hasplitbridge.mapping_media import volume_states as media_volume_states
+from hasplitbridge.mapping_remote import remote_activity_discovery
+from hasplitbridge.mapping_remote import remote_activity_sensor_discovery
+from hasplitbridge.mapping_remote import remote_activity_sensor_states
+from hasplitbridge.mapping_remote import remote_activity_states
+from hasplitbridge.mapping_remote import remote_button_discovery
+from hasplitbridge.mapping_remote import remote_power_discovery
+from hasplitbridge.mapping_remote import remote_power_states
+from hasplitbridge.mapping_remote import remote_specs
 from hasplitbridge.mapping_simple import button_discovery
 from hasplitbridge.mapping_simple import lock_discovery
 from hasplitbridge.mapping_simple import lock_states
@@ -156,6 +179,27 @@ BEHAVIOURS: Mapping[EntityKind, Behaviour] = MappingProxyType(
         EntityKind.number_sensor: Behaviour(number_sensor_discovery, number_sensor_states, _STATE),
         EntityKind.select_sensor: Behaviour(select_sensor_discovery, select_sensor_states, _STATE),
         EntityKind.text_sensor: Behaviour(text_sensor_discovery, text_sensor_states, _STATE),
+        EntityKind.media_power: Behaviour(media_power_discovery, media_power_states, frozenset({StateChannel.power})),
+        EntityKind.media_button: Behaviour(media_button_discovery, media_no_states, frozenset()),
+        EntityKind.media_volume: Behaviour(
+            media_volume_discovery, media_volume_states, frozenset({StateChannel.volume})
+        ),
+        EntityKind.media_mute: Behaviour(media_mute_discovery, media_mute_states, frozenset({StateChannel.mute})),
+        EntityKind.media_source: Behaviour(
+            media_source_discovery, media_source_states, frozenset({StateChannel.source})
+        ),
+        EntityKind.media_title: Behaviour(media_title_discovery, media_title_states, frozenset({StateChannel.title})),
+        EntityKind.media_state: Behaviour(media_state_discovery, media_state_states, _STATE),
+        EntityKind.remote_activity_select: Behaviour(
+            remote_activity_discovery, remote_activity_states, frozenset({StateChannel.remote_activity})
+        ),
+        EntityKind.remote_activity_sensor: Behaviour(
+            remote_activity_sensor_discovery, remote_activity_sensor_states, frozenset({StateChannel.remote_activity})
+        ),
+        EntityKind.remote_power_binary_sensor: Behaviour(
+            remote_power_discovery, remote_power_states, frozenset({StateChannel.remote_power})
+        ),
+        EntityKind.remote_button: Behaviour(remote_button_discovery, no_states, frozenset()),
     }
 )
 """The builders per entity kind; a decomposed grant adds its kinds here."""
@@ -182,6 +226,17 @@ _COMPONENTS: Mapping[EntityKind, Component] = MappingProxyType(
         EntityKind.number_sensor: Component.SENSOR,
         EntityKind.select_sensor: Component.SENSOR,
         EntityKind.text_sensor: Component.SENSOR,
+        EntityKind.media_power: Component.SWITCH,
+        EntityKind.media_button: Component.BUTTON,
+        EntityKind.media_volume: Component.NUMBER,
+        EntityKind.media_mute: Component.SWITCH,
+        EntityKind.media_source: Component.SELECT,
+        EntityKind.media_title: Component.SENSOR,
+        EntityKind.media_state: Component.SENSOR,
+        EntityKind.remote_activity_select: Component.SELECT,
+        EntityKind.remote_activity_sensor: Component.SENSOR,
+        EntityKind.remote_power_binary_sensor: Component.BINARY_SENSOR,
+        EntityKind.remote_button: Component.BUTTON,
     }
 )
 """The MQTT platform of each entity kind."""
@@ -364,8 +419,18 @@ def decomposed_entities(
     Raises:
         NotImplementedError: Always, until the decomposed domains are implemented.
     """
-    del context, guard, effective
-    raise NotImplementedError(f"decomposed domain '{grant.domain}' is not implemented yet")
+    del effective
+    match grant.domain:
+        case Domain.media_player:
+            return media_entities(grant, context, guard, make_entity)
+        case Domain.remote:
+            object_part = grant.entity.partition(".")[2]
+            return tuple(
+                make_entity(context, grant.grant_id, spec.kind, object_part, spec.routes, suffix=spec.suffix)
+                for spec in remote_specs(grant, context, guard)
+            )
+        case _:
+            raise NotImplementedError(f"decomposed domain '{grant.domain}' is not implemented yet")
 
 
 def entities_for_grant(
@@ -384,7 +449,7 @@ def entities_for_grant(
         globally; several for decomposed domains (not implemented).
 
     Raises:
-        NotImplementedError: For ``media_player`` and ``remote`` grants.
+        NotImplementedError: For a ``media_player`` grant that is not implemented yet.
     """
     if isinstance(grant, ButtonGrant):
         if context.global_config.blocks_service(grant.service):
@@ -668,7 +733,7 @@ def build_plan(
 
     Raises:
         ValueError: If the context does not match the file, or two entities share a discovery topic.
-        NotImplementedError: If a grant is a ``media_player`` or ``remote`` (not implemented yet).
+        NotImplementedError: If a grant is a ``media_player`` that is not implemented yet.
     """
     if context.satellite != config.satellite or context.root.name != config.satellite:
         raise ValueError("context does not belong to the satellite of the file")

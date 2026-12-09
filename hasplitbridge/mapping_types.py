@@ -8,9 +8,11 @@ state channels of its own. The grant plan (:class:`GrantPlan`) collects them tog
 import json
 from collections.abc import Mapping
 from enum import StrEnum
+from typing import Annotated
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
+from pydantic import StringConstraints
 
 from hasplitbridge.grants import Action
 from hasplitbridge.grants import ButtonGrant
@@ -65,6 +67,13 @@ class StateChannel(StrEnum):
     preset_mode = "preset_mode"
     percentage = "percentage"
     direction = "direction"
+    power = "power"
+    volume = "volume"
+    mute = "mute"
+    source = "source"
+    title = "title"  # type: ignore[assignment]  # the channel name shadows str.title
+    remote_power = "remote_power"
+    remote_activity = "remote_activity"
 
 
 class CommandChannel(StrEnum):
@@ -78,6 +87,16 @@ class CommandChannel(StrEnum):
     set_preset_mode = "set_preset_mode"
     set_percentage = "set_percentage"
     set_direction = "set_direction"
+    set_power = "set_power"
+    set_volume = "set_volume"
+    set_mute = "set_mute"
+    set_source = "set_source"
+    play = "play"
+    pause = "pause"
+    stop = "stop"
+    next = "next"
+    previous = "previous"
+    set_activity = "set_activity"
 
 
 class EntityKind(StrEnum):
@@ -103,6 +122,17 @@ class EntityKind(StrEnum):
     number_sensor = "number_sensor"
     select_sensor = "select_sensor"
     text_sensor = "text_sensor"
+    media_power = "media_power"
+    media_button = "media_button"
+    media_volume = "media_volume"
+    media_mute = "media_mute"
+    media_source = "media_source"
+    media_title = "media_title"
+    media_state = "media_state"
+    remote_activity_select = "remote_activity_select"
+    remote_button = "remote_button"
+    remote_power_binary_sensor = "remote_power_binary_sensor"
+    remote_activity_sensor = "remote_activity_sensor"
 
 
 class PayloadKind(StrEnum):
@@ -115,6 +145,9 @@ class PayloadKind(StrEnum):
     press = "press"
     scene_on = "scene_on"
     value = "value"
+    media_part = "media_part"
+    remote_activity = "remote_activity"
+    remote_button = "remote_button"
 
 
 class Message(BaseModel):
@@ -162,6 +195,40 @@ def canonical_json(value: JsonValue) -> str:
     return json.dumps(_plain(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
+BUTTON_CHANNEL_PREFIX = "button_"
+"""Reserved prefix of the grant-defined button channels; no :class:`CommandChannel` member starts with it."""
+
+
+class ButtonChannel(BaseModel):
+    """A grant-defined command channel: the button of a remote, ``button_<key>`` below ``cmd/<grant_id>/``.
+
+    The standard channels are the fixed :class:`CommandChannel` set. A button key comes from the grant file, so its
+    channel cannot be an enum member; it is a separate type with the reserved prefix instead. The key matches
+    ``[a-z0-9_]+`` (checked here), so the segment is always a valid topic segment, and no standard channel starts
+    with the prefix, so a button can never address a standard channel.
+
+    Attributes:
+        key: The button key from the grant file.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]+$")]
+
+    @property
+    def value(self) -> str:
+        """The channel segment, same accessor name as an enum member.
+
+        Returns:
+            ``button_<key>``.
+        """
+        return f"{BUTTON_CHANNEL_PREFIX}{self.key}"
+
+
+type RouteChannel = CommandChannel | ButtonChannel
+"""The channel of a command route: a fixed standard channel or a grant-defined button channel."""
+
+
 class CommandRoute(BaseModel):
     """What is accepted on one command channel of a satellite entity.
 
@@ -173,7 +240,7 @@ class CommandRoute(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    channel: CommandChannel
+    channel: RouteChannel
     kind: PayloadKind
     actions: frozenset[Action]
 
@@ -213,7 +280,7 @@ class SatelliteEntity(BaseModel):
             The route, or None if the entity has none for this channel.
         """
         for route in self.routes:
-            if route.channel == channel:
+            if route.channel.value == channel:
                 return route
         return None
 
@@ -304,7 +371,7 @@ class GrantPlan(BaseModel):
         """
         return self.context.root.state(self.grant_id, channel.value)
 
-    def command_topic(self, channel: CommandChannel) -> str:
+    def command_topic(self, channel: RouteChannel) -> str:
         """Build a command topic of this grant.
 
         Args:

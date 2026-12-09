@@ -27,6 +27,10 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import field_validator
 
+from hasplitbridge.commands_media import MediaCommandError
+from hasplitbridge.commands_media import media_command
+from hasplitbridge.commands_remote import RemoteError
+from hasplitbridge.commands_remote import remote_command
 from hasplitbridge.grants import ACTION_SERVICES
 from hasplitbridge.grants import Action
 from hasplitbridge.grants import JsonMapping
@@ -696,6 +700,51 @@ def _color(value: JsonValue) -> tuple[int, int, int]:
     return channels
 
 
+def _remote(resolved: ResolvedCommand, text: str) -> _Parsed:
+    """Parse the payload of a remote route (activity or button, see ``commands_remote.py``).
+
+    Args:
+        resolved: The resolved route.
+        text: The decoded payload.
+
+    Returns:
+        The outcome.
+
+    Raises:
+        _Reject: If the command is to be rejected.
+    """
+    try:
+        call = remote_command(resolved, text)
+    except RemoteError as exc:
+        raise _Reject(RejectionReason(exc.kind.value), exc.detail, exc.actions) from exc
+    return _Parsed(
+        service=call.service, entity_id=call.entity_id, data=call.data, actions=call.actions, value=call.value
+    )
+
+
+def _media(resolved: ResolvedCommand, snapshot: EntitySnapshot | None, text: str) -> _Parsed:
+    """Parse the payload of a media player part (see ``commands_media``).
+
+    Args:
+        resolved: The resolved route.
+        snapshot: The entity's state, if present.
+        text: The decoded payload.
+
+    Returns:
+        The outcome; a media route has no ``actions`` entry, so the log shows no action.
+
+    Raises:
+        _Reject: If the command is to be rejected.
+    """
+    try:
+        outcome = media_command(resolved.grant, resolved.route.channel, snapshot, text)
+    except MediaCommandError as exc:
+        raise _Reject(RejectionReason(exc.reason.value), exc.detail) from exc
+    return _Parsed(
+        service=outcome.service, entity_id=outcome.entity_id, data=outcome.data, actions=(), value=outcome.value
+    )
+
+
 def _dispatch(resolved: ResolvedCommand, snapshot: EntitySnapshot | None, text: str) -> _Parsed:
     """Parse the payload according to the kind of the route.
 
@@ -727,6 +776,10 @@ def _dispatch(resolved: ResolvedCommand, snapshot: EntitySnapshot | None, text: 
             return _scene(plan, resolved, text)
         case PayloadKind.value:
             return _value(plan, resolved, snapshot, text)
+        case PayloadKind.media_part:
+            return _media(resolved, snapshot, text)
+        case PayloadKind.remote_activity | PayloadKind.remote_button:
+            return _remote(resolved, text)
 
 
 def _grant_id_of(plan: SatellitePlan, topic: str) -> str | None:

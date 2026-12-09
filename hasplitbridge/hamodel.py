@@ -491,6 +491,24 @@ class EntitySnapshot(BaseModel):
         return _text(self._attr("direction"))
 
     @property
+    def current_activity(self) -> str | None:
+        """The running activity of a remote (attribute ``current_activity``).
+
+        Returns:
+            The activity name, or None if absent, empty or not a string.
+        """
+        return _text(self._attr("current_activity"))
+
+    @property
+    def activity_list(self) -> tuple[str, ...]:
+        """The activities a remote reports about itself (attribute ``activity_list``), for the ``check`` command only.
+
+        Returns:
+            The unique activity names, possibly empty.
+        """
+        return _texts(self._attr("activity_list"))
+
+    @property
     def range_min(self) -> float | None:
         """The lower bound of a number or input_number (attribute ``min``).
 
@@ -526,3 +544,50 @@ class EntitySnapshot(BaseModel):
             The mode, or None.
         """
         return _text(self._attr("mode"))
+
+    @property
+    def volume_level(self) -> float | None:
+        """The volume of a media player, 0 to 1.
+
+        Returns:
+            The level, or None.
+        """
+        value = _number(self._attr("volume_level"))
+        return value if value is not None and 0 <= value <= 1 else None
+
+    @property
+    def is_volume_muted(self) -> bool | None:
+        """Whether a media player is muted.
+
+        Returns:
+            True or False if the attribute is a boolean, else None.
+        """
+        value = self._attr("is_volume_muted")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def source(self) -> str | None:
+        """The selected source of a media player.
+
+        Returns:
+            The source, or None.
+        """
+        return _text(self._attr("source"))
+
+    @property
+    def source_list(self) -> tuple[str, ...]:
+        """The sources a media player offers.
+
+        Returns:
+            The unique sources, possibly empty.
+        """
+        return _texts(self._attr("source_list"))
+
+    @property
+    def media_title(self) -> str | None:
+        """The title of the current media of a media player.
+
+        Returns:
+            The title, or None.
+        """
+        return _text(self._attr("media_title"))
