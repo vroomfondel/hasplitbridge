@@ -1,0 +1,9 @@
+satellite: example
+broker: {host: broker.example.com, port: 8883, tls: true}
+grants:
+  - entity: light.example_ceiling
+    mode: control
+  - entity: media_player.example_tv
+    mode: control
+    parts: [power, playback, volume, source, title]
+    sources: [HDMI 1, HDMI 2]

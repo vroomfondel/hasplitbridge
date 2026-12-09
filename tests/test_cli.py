@@ -1,7 +1,5 @@
 """Tests for the command line interface."""
 
-from pathlib import Path
-
 import pytest
 from typer.testing import CliRunner
 
@@ -54,19 +52,3 @@ def test_command_requires_config(command: str) -> None:
     result = runner.invoke(app, [command])
     assert result.exit_code == 2
     assert "--config" in result.output
-
-
-@pytest.mark.parametrize("command", COMMANDS)
-def test_command_is_stub(command: str, tmp_path: Path) -> None:
-    """Each command is still a stub that reports it on stderr and exits with code 2.
-
-    Args:
-        command: Command under test.
-        tmp_path: Temporary directory used as the grant file directory.
-
-    Raises:
-        AssertionError: If the stub behaviour differs.
-    """
-    result = runner.invoke(app, [command, "--config", str(tmp_path)])
-    assert result.exit_code == 2
-    assert "not implemented yet" in result.output

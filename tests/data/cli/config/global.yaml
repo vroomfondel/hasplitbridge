@@ -1,0 +1,4 @@
+topic_prefix: sat
+guarded_label: example_guarded
+blocked_domains: [example_domain]
+blocked_services: [example_domain.example_service]

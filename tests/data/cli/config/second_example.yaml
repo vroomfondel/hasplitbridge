@@ -1,0 +1,4 @@
+satellite: second_example
+broker: {host: broker.example.com, port: 1883}
+grants:
+  - entity: sensor.example_temperature

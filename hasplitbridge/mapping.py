@@ -430,7 +430,7 @@ def decomposed_entities(
                 for spec in remote_specs(grant, context, guard)
             )
         case _:
-            raise NotImplementedError(f"decomposed domain '{grant.domain}' is not implemented yet")
+            raise NotImplementedError(f"'{grant.domain}' is not a decomposed domain")
 
 
 def entities_for_grant(
@@ -449,7 +449,7 @@ def entities_for_grant(
         globally; several for decomposed domains (not implemented).
 
     Raises:
-        NotImplementedError: For a ``media_player`` grant that is not implemented yet.
+        NotImplementedError: For a domain that is not a decomposed domain.
     """
     if isinstance(grant, ButtonGrant):
         if context.global_config.blocks_service(grant.service):
@@ -733,7 +733,6 @@ def build_plan(
 
     Raises:
         ValueError: If the context does not match the file, or two entities share a discovery topic.
-        NotImplementedError: If a grant is a ``media_player`` that is not implemented yet.
     """
     if context.satellite != config.satellite or context.root.name != config.satellite:
         raise ValueError("context does not belong to the satellite of the file")
