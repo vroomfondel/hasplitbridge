@@ -1248,25 +1248,25 @@ def test_long_satellite_name_is_a_grant_file_error(tmp_path: Path) -> None:
 
 
 def test_overlong_grant_id_and_button_key_are_errors(tmp_path: Path) -> None:
-    (tmp_path / "a.yaml").write_text(with_grants(f"  - entity: light.{'a' * 80}\n"), encoding="utf-8")
+    (tmp_path / "a.yaml").write_text(with_grants(f"  - entity: light.{'a' * 260}\n"), encoding="utf-8")
     error = config_dir_error(tmp_path)
-    assert "longer than 64" in error.reason and "light." in error.entry
+    assert "longer than 255" in error.reason and "light." in error.entry
     (tmp_path / "a.yaml").write_text(
-        with_grants(f"  - button: {'b' * 70}\n    name: A\n    service: rest_command.a\n"), encoding="utf-8"
+        with_grants(f"  - button: {'b' * 260}\n    name: A\n    service: rest_command.a\n"), encoding="utf-8"
     )
-    assert "longer than 64" in config_dir_error(tmp_path).reason
+    assert "longer than 255" in config_dir_error(tmp_path).reason
     (tmp_path / "a.yaml").write_text(
         with_grants(
-            f"  - entity: remote.example_hub\n    mode: control\n    buttons:\n      {'k' * 70}: {{command: X}}\n"
+            f"  - entity: remote.example_hub\n    mode: control\n    buttons:\n      {'k' * 260}: {{command: X}}\n"
         ),
         encoding="utf-8",
     )
-    assert "longer than 64" in config_dir_error(tmp_path).reason
+    assert "longer than 255" in config_dir_error(tmp_path).reason
 
 
 def test_long_but_valid_identifiers_stay_within_the_topic_limit(tmp_path: Path) -> None:
     (tmp_path / "global.yaml").write_text(f"topic_prefix: {'p' * 60}\n", encoding="utf-8")
-    text = SATELLITE_TEXT.replace("example", "s" * 60).replace("grants: []", f"grants:\n  - entity: light.{'a' * 58}")
+    text = SATELLITE_TEXT.replace("example", "s" * 60).replace("grants: []", f"grants:\n  - entity: light.{'a' * 249}")
     (tmp_path / "a.yaml").write_text(text, encoding="utf-8")
     assert load_config_dir(tmp_path).satellites
 

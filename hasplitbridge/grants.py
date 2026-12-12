@@ -993,8 +993,8 @@ MAX_CONFIG_FILE_BYTES: int = 1024 * 1024
 MAX_YAML_DEPTH: int = 32
 """Deepest accepted nesting of mappings and lists in a configuration file."""
 
-MAX_ID_LENGTH: int = 64
-"""Longest accepted grant id and remote button key; keeps every derived topic below the topic length limit."""
+MAX_ID_LENGTH: int = 255
+"""Longest accepted grant id and remote button key: Home Assistant's own limit for an entity id (255)."""
 
 _WORST_SUFFIX = "x" * (MAX_ID_LENGTH + 16)
 """Stand-in for the longest suffix of a satellite entity when the worst-case topic length is checked."""

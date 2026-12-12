@@ -8,8 +8,11 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-MAX_TOPIC_LENGTH: int = 512
-"""Maximum accepted length of a topic string in characters."""
+MAX_TOPIC_LENGTH: int = 1024
+"""Maximum accepted length of a topic string in characters; room for ids up to 255, far below MQTT's 65535 bytes."""
+
+MAX_ROOT_LENGTH: int = 128
+"""Maximum accepted length of the topic root ``<prefix>/<name>`` in characters."""
 
 PAYLOAD_ONLINE: str = "online"
 """Payload of an available bridge (``bridge/status``) or satellite (``status``)."""
@@ -138,7 +141,7 @@ class TopicRoot:
             raise ValueError(f"invalid topic prefix: {self.prefix!r}")
         if _NAME.fullmatch(self.name) is None:
             raise ValueError(f"invalid satellite name: {self.name!r}")
-        if len(self.root) > MAX_TOPIC_LENGTH // 4:
+        if len(self.root) > MAX_ROOT_LENGTH:
             raise ValueError("topic root too long")
 
     @property
