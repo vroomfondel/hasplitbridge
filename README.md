@@ -1,3 +1,4 @@
+[![PyPI](https://img.shields.io/pypi/v/hasplitbridge?logo=pypi&logoColor=white)](https://pypi.org/project/hasplitbridge/)
 [![lint, mypy and pytests](https://github.com/vroomfondel/hasplitbridge/actions/workflows/lintnmypyntests.yml/badge.svg)](https://github.com/vroomfondel/hasplitbridge/actions/workflows/lintnmypyntests.yml)
 [![BuildAndPushMultiarch](https://github.com/vroomfondel/hasplitbridge/actions/workflows/buildmultiarchandpush.yml/badge.svg)](https://github.com/vroomfondel/hasplitbridge/actions/workflows/buildmultiarchandpush.yml)
 ![Cumulative Clones](https://img.shields.io/endpoint?logo=github&url=https://gist.githubusercontent.com/vroomfondel/610060000db1a7918f0f11999c77978c/raw/hasplitbridge_clone_count.json)
@@ -26,6 +27,23 @@ The bridge is small, strictly typed and well tested on purpose, because its toke
 - The bridge is the only component that talks to the main instance.
 - Every satellite has its own broker and its own credentials; broker ACLs restrict it to its own topics.
 - Satellites never reach the main instance and never reach each other.
+
+## Installation
+
+From PyPI (requires Python 3.14):
+
+```console
+$ pip install hasplitbridge
+$ hasplitbridge --help
+```
+
+As a container image (amd64 and arm64), tagged `latest` and with the version (for example `0.0.3`):
+
+```console
+$ docker pull ghcr.io/vroomfondel/hasplitbridge:latest
+```
+
+The image runs `python -m hasplitbridge run` by default and expects the grant files under `--config`; see [Configuration](#configuration) for a complete `docker run` example.
 
 ## Grant file example
 
@@ -200,7 +218,7 @@ $ docker run --rm -v ./grants:/config:ro -v ./secrets:/run/secrets:ro \
 
 ## Status
 
-Early development, not yet released. All five commands are implemented; the I/O layer (`run`) is tested only against fakes and a loopback imitation of the Home Assistant WebSocket protocol, not yet against a real instance or broker.
+Early development. Released on [PyPI](https://pypi.org/project/hasplitbridge/) and as a public image on [ghcr.io](https://github.com/vroomfondel/hasplitbridge/pkgs/container/hasplitbridge); interfaces and the grant-file format may still change between versions. All five commands are implemented; the I/O layer (`run`) is tested only against fakes and a loopback imitation of the Home Assistant WebSocket protocol, not yet against a real instance or broker.
 
 ## Documentation
 
@@ -225,11 +243,12 @@ Requires Python 3.14. Dependencies and tool configuration live in `pyproject.tom
 | `make prepare`         | Tests and commit checks.                                                    |
 | `make distcheck`       | Build the distribution and verify its contents.                             |
 | `make pypibuild`       | Build the package for PyPI (includes `distcheck`).                          |
+| `make pypipush`        | Upload the built package to PyPI (manual only).                             |
 | `make container-local` | Build the container image for the local architecture only, without pushing. |
 | `make container`       | Build the multi-arch image (amd64 + arm64) and push it to ghcr.io.          |
 | `make build`           | Alias of `make container`.                                                  |
 
-The helper scripts live in `repo_scripts/`. The container image is `ghcr.io/vroomfondel/hasplitbridge`. The image workflow in `.github/workflows/` runs only on manual dispatch, and nothing is published automatically.
+The helper scripts live in `repo_scripts/`. The container image is `ghcr.io/vroomfondel/hasplitbridge`. The image workflow in `.github/workflows/` runs only on manual dispatch, there is no PyPI workflow, and nothing is published automatically.
 
 ## License
 

@@ -34,9 +34,9 @@ classifiers = [
 
 dependencies = [
     'mqttstuff>=0.0.12',
-    'somestuff-hassstuff>=0.2.1',
-    'pydantic>=2.14',
-    'pydantic-settings>=2.16',
+    'somestuff-hassstuff>=0.2.5',
+    'pydantic>=2.14.4',
+    'pydantic-settings>=2.16.4',
     'PyYAML>=6.0.3',
     'typer>=0.27',
     'loguru>=0.8.0',
@@ -44,13 +44,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "ruff>=0.17.3",                 # lint + format (import sort, docstrings, style)
+    "ruff>=0.17.7",                 # lint + format (import sort, docstrings, style)
     "mypy>=2.4.1",
-    "types-PyYAML>=6.0.12",
+    "types-PyYAML>=6.0.12.20261206",
     "pytest>=9.2.0",
     "pre-commit>=4.7.0",
-    "hatch",                        # build + version lookup (make pypibuild)
-    "PyGithub",                     # repo_scripts/update_badge.py (type-checked)
+    "hatch>=1.18.2",                        # build + version lookup (make pypibuild)
+    "PyGithub>=2.11.0",                     # repo_scripts/update_badge.py (type-checked)
 ]
 
 [project.scripts]
