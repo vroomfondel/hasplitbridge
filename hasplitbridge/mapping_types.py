@@ -144,6 +144,7 @@ class EntityKind(StrEnum):
     select_sensor = "select_sensor"
     text_sensor = "text_sensor"
     tracker = "tracker"
+    alarm_sensor = "alarm_sensor"
     media_power = "media_power"
     media_button = "media_button"
     media_volume = "media_volume"

@@ -569,8 +569,14 @@ def test_cases_cover_every_domain_but_the_decomposed_ones() -> None:
     from hasplitbridge.grants import Domain
 
     covered = {case.entity.partition(".")[0] for case in CASES}
-    # person and device_tracker are covered by tests/test_mapping_tracker.py.
-    assert covered == {domain.value for domain in Domain} - {"media_player", "remote", "person", "device_tracker"}
+    # Covered by tests/test_mapping_tracker.py and tests/test_mapping_alarm.py.
+    assert covered == {domain.value for domain in Domain} - {
+        "media_player",
+        "remote",
+        "person",
+        "device_tracker",
+        "alarm_control_panel",
+    }
     assert len(covered) == 17
 
 

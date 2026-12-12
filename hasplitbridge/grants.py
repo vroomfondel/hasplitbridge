@@ -74,6 +74,7 @@ class Domain(StrEnum):
     binary_sensor = "binary_sensor"
     person = "person"
     device_tracker = "device_tracker"
+    alarm_control_panel = "alarm_control_panel"
     media_player = "media_player"
     remote = "remote"
 
@@ -140,7 +141,7 @@ TOPIC_PREFIX_PATTERN = r"^[a-z0-9_-]+(/[a-z0-9_-]+)*$"
 """Regular expression for the topic prefix: segments of ``[a-z0-9_-]`` separated by ``/``, no wildcards."""
 
 DISPLAY_ONLY_DOMAINS: frozenset[Domain] = frozenset(
-    {Domain.sensor, Domain.binary_sensor, Domain.person, Domain.device_tracker}
+    {Domain.sensor, Domain.binary_sensor, Domain.person, Domain.device_tracker, Domain.alarm_control_panel}
 )
 """Domains that can never be controlled."""
 

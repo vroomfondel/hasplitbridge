@@ -51,6 +51,8 @@ from hasplitbridge.mapping_common import availability_payload
 from hasplitbridge.mapping_common import is_available
 from hasplitbridge.mapping_cover import cover_discovery
 from hasplitbridge.mapping_cover import cover_states
+from hasplitbridge.mapping_display import alarm_sensor_discovery
+from hasplitbridge.mapping_display import alarm_sensor_states
 from hasplitbridge.mapping_display import binary_sensor_discovery
 from hasplitbridge.mapping_display import lock_binary_discovery
 from hasplitbridge.mapping_display import lock_binary_states
@@ -248,6 +250,7 @@ BEHAVIOURS: Mapping[EntityKind, Behaviour] = MappingProxyType(
         EntityKind.select_sensor: Behaviour(select_sensor_discovery, select_sensor_states, _STATE),
         EntityKind.text_sensor: Behaviour(text_sensor_discovery, text_sensor_states, _STATE),
         EntityKind.tracker: Behaviour(tracker_discovery, tracker_states, _fixed(StateChannel.location)),
+        EntityKind.alarm_sensor: Behaviour(alarm_sensor_discovery, alarm_sensor_states, _STATE),
         EntityKind.media_power: Behaviour(media_power_discovery, media_power_states, _fixed(StateChannel.power)),
         EntityKind.media_button: Behaviour(media_button_discovery, media_no_states, _fixed()),
         EntityKind.media_volume: Behaviour(media_volume_discovery, media_volume_states, _fixed(StateChannel.volume)),
@@ -292,6 +295,7 @@ _COMPONENTS: Mapping[EntityKind, Component] = MappingProxyType(
         EntityKind.select_sensor: Component.SENSOR,
         EntityKind.text_sensor: Component.SENSOR,
         EntityKind.tracker: Component.DEVICE_TRACKER,
+        EntityKind.alarm_sensor: Component.SENSOR,
         EntityKind.media_power: Component.SWITCH,
         EntityKind.media_button: Component.BUTTON,
         EntityKind.media_volume: Component.NUMBER,
@@ -328,6 +332,7 @@ _STANDARD_KINDS: Mapping[Domain, tuple[EntityKind, EntityKind]] = MappingProxyTy
         Domain.binary_sensor: (EntityKind.binary_sensor, EntityKind.binary_sensor),
         Domain.person: (EntityKind.tracker, EntityKind.tracker),
         Domain.device_tracker: (EntityKind.tracker, EntityKind.tracker),
+        Domain.alarm_control_panel: (EntityKind.alarm_sensor, EntityKind.alarm_sensor),
     }
 )
 """Per standard domain: the entity kind in control mode and the kind when nothing can be controlled."""

@@ -366,6 +366,56 @@ def select_sensor_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: Ent
     return _state(plan, PAYLOAD_UNKNOWN if restricted else text_payload(state))
 
 
+ALARM_STATES: tuple[str, ...] = (
+    "disarmed",
+    "armed_home",
+    "armed_away",
+    "armed_night",
+    "armed_vacation",
+    "armed_custom_bypass",
+    "pending",
+    "arming",
+    "disarming",
+    "triggered",
+)
+"""The states of a Home Assistant alarm control panel; the options of the sensor that shows one."""
+
+
+def alarm_sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
+    """Build the discovery payload of the sensor that shows an alarm control panel.
+
+    The MQTT alarm control panel requires a ``command_topic``, and a satellite may never arm or disarm, so the panel
+    is shown as a sensor.
+
+    Args:
+        plan: The grant plan.
+        entity: The satellite entity.
+        snapshot: The state, if present.
+
+    Returns:
+        The payload: device class ``enum`` with the fixed alarm states plus the placeholder.
+    """
+    config = _with_state_topic(plan, entity, snapshot)
+    config["device_class"] = _ENUM
+    config["options"] = enum_options(ALARM_STATES)
+    return config
+
+
+def alarm_sensor_states(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot) -> tuple[Message, ...]:
+    """Build the state of the sensor that shows an alarm control panel.
+
+    Args:
+        plan: The grant plan.
+        entity: The satellite entity.
+        snapshot: An available state.
+
+    Returns:
+        The raw state of the panel if it is one of :data:`ALARM_STATES`, else the placeholder.
+    """
+    del entity
+    return _state(plan, snapshot.state if snapshot.state in ALARM_STATES else PAYLOAD_UNKNOWN)
+
+
 def text_sensor_discovery(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None) -> Config:
     """Build the discovery payload of the sensor that shows a button, scene or similar by its state text.
 

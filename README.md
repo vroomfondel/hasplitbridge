@@ -144,6 +144,10 @@ grants:
 
 The bridge forwards only the numeric position fields listed above. Without valid coordinates it reports the home zone for the state `home`, no zone for `not_home`, and nothing otherwise; no zone name and no other attribute of the main instance reaches the satellite. The satellite derives its own zones from the coordinates.
 
+### Showing an alarm control panel
+
+An `alarm_control_panel` can only be granted for reading. It appears in the satellite as a `sensor` with device class `enum` whose state is the panel's raw state (`disarmed`, `armed_home`, `armed_away`, `armed_night`, `armed_vacation`, `armed_custom_bypass`, `pending`, `arming`, `disarming`, `triggered`), so a satellite can show the alarm but never arm or disarm it.
+
 ## Commands
 
 | Command          | Purpose                                                                              |
