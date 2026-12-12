@@ -770,7 +770,7 @@ A mode in which the bridge checks and logs every command but calls no service.
 ## Technical notes
 
 - **Location:** The code lives in this public repository and contains no private data; grant files and deployment are
-  the operator's private configuration. Rules for the code: see `CLAUDE.md`.
+  the operator's private configuration. Rules for the code: see `AGENTS.md`.
 - **Discovery suffices:** A discovery config takes the same options as an MQTT entry in `configuration.yaml` and can in
   addition group entities into devices and remove them again. For MQTT entities there is therefore no reason for YAML in
   the satellite. This was verified on 2026-12-09, see "Verified against Home Assistant".

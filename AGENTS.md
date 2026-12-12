@@ -37,7 +37,7 @@ Harden configuration and runtime after security review
 
 - Reject unknown keys in the configuration model.
 - Refuse to start when the ACL allows wildcard writes.
-- Record the hardening rules in `CLAUDE.md`.
+- Document the hardening rules in the README.
 ```
 
 ## Code

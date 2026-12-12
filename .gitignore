@@ -1,4 +1,5 @@
 *.local.*
+CLAUDE.md
 .idea/
 .venv
 dist/
