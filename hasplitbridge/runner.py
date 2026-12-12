@@ -917,15 +917,19 @@ class Runner:
             return
         self._registries_dirty = False
         self._registry_attempt = 0
+        before = self._registries.area_refs(self._granted)
         self._registries = registries
         self._warn_unmatched_label(registries)
-        self._reclassify(self._granted)
+        after = registries.area_refs(self._granted)
+        moved = frozenset(entity_id for entity_id in self._granted if before.get(entity_id) != after.get(entity_id))
+        self._reclassify(self._granted, moved=moved)
 
-    def _reclassify(self, entity_ids: Iterable[str]) -> None:
+    def _reclassify(self, entity_ids: Iterable[str], moved: frozenset[str] = frozenset()) -> None:
         """Re-classify entities and rebuild the plans of the satellites whose grants changed (FR-20, FR-21).
 
         Args:
             entity_ids: The granted entities to classify.
+            moved: Granted entities whose area (id or name) changed; their satellites are re-planned as well.
         """
         before = dict(self._guards)
         self._merge_guards(
@@ -944,9 +948,10 @@ class Runner:
                 satellite: The satellite.
             """
             old_plan = satellite.plan
-            if old_plan is not None and not changed.isdisjoint(old_plan.main_entity_ids):
-                self._replan(satellite, full=False)
-                self._report_tightening(satellite, old_plan, changed, before)
+            if old_plan is None or (changed | moved).isdisjoint(old_plan.main_entity_ids):
+                return
+            self._replan(satellite, full=False)
+            self._report_tightening(satellite, old_plan, changed, before)
 
         self._for_each(update, "applying a guard change")
 
@@ -996,6 +1001,7 @@ class Runner:
             global_config=self._config.global_config,
             temperature_unit=self._unit,
             bridge_version=__version__,
+            entity_areas=self._registries.area_refs(self._granted),
         )
         try:
             return build_plan(satellite.config, context, self._guards)

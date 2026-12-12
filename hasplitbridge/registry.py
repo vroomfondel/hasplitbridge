@@ -13,6 +13,7 @@ Cover device class: the state attribute, the entity registry ``device_class`` an
 a cover with none of them is not guarded (``check`` reports it as ``cover_class_unknown``).
 """
 
+import re
 from collections.abc import Iterable
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -27,6 +28,11 @@ from hasplitbridge.hamodel import TemperatureUnit
 from hasplitbridge.policy import GuardReason
 from hasplitbridge.policy import classify_guard
 from hasplitbridge.policy import label_matches
+
+MAX_AREA_ID_LENGTH = 100
+"""Longest area id that is used in a satellite device identifier; an area with a longer id is treated as unknown."""
+
+_AREA_ID = re.compile(r"[a-z0-9_]+")
 
 
 class EntityRegistryItem(BaseModel):
@@ -85,6 +91,20 @@ class AreaRegistryItem(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="ignore")
+
+    area_id: str
+    name: str
+
+
+class AreaRef(BaseModel):
+    """The area of an entity as the mapping needs it: a stable id and the display name.
+
+    Attributes:
+        area_id: Area id of the main instance (``[a-z0-9_]``, at most :data:`MAX_AREA_ID_LENGTH` characters).
+        name: Display name of the area as registered.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     area_id: str
     name: str
@@ -163,6 +183,29 @@ class Registries(BaseModel):
                 for item in self.entities
             }
         )
+
+    def area_refs(self, entity_ids: Iterable[str]) -> Mapping[str, AreaRef]:
+        """Resolve the area of entities for the satellite devices (entity area, else device area).
+
+        An entity without area, with an area id that is not in the area registry, or whose id is not
+        ``[a-z0-9_]{1,MAX_AREA_ID_LENGTH}`` is left out, so it stays on the default device.
+
+        Args:
+            entity_ids: The entities to resolve.
+
+        Returns:
+            Read-only mapping ``entity_id -> AreaRef`` of the entities that have a usable area.
+        """
+        names = self.area_names()
+        areas = self.entity_areas()
+        result: dict[str, AreaRef] = {}
+        for entity_id in entity_ids:
+            area_id = areas.get(entity_id)
+            name = names.get(area_id) if area_id is not None else None
+            if area_id is None or name is None or len(area_id) > MAX_AREA_ID_LENGTH or not _AREA_ID.fullmatch(area_id):
+                continue
+            result[entity_id] = AreaRef(area_id=area_id, name=name)
+        return MappingProxyType(result)
 
 
 class MainInstanceData(BaseModel):

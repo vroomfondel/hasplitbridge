@@ -17,6 +17,7 @@ from hasplitbridge.mapping import SatellitePlan
 from hasplitbridge.mapping import build_plan
 from hasplitbridge.mapping_types import PlanContext
 from hasplitbridge.policy import GuardReason
+from hasplitbridge.registry import AreaRef
 from hasplitbridge.topics import TopicRoot
 
 type RawJson = str | int | float | bool | None | Sequence[RawJson] | Mapping[str, RawJson]
@@ -32,12 +33,17 @@ VERSION = "0.0.1"
 """Bridge version used in the origin block."""
 
 
-def context(global_config: GlobalConfig | None = None, unit: TemperatureUnit = TemperatureUnit.celsius) -> PlanContext:
+def context(
+    global_config: GlobalConfig | None = None,
+    unit: TemperatureUnit = TemperatureUnit.celsius,
+    areas: Mapping[str, AreaRef] | None = None,
+) -> PlanContext:
     """Build a plan context.
 
     Args:
         global_config: The global configuration, defaults to none.
         unit: The temperature unit of the main instance.
+        areas: Area by main entity id, none by default.
 
     Returns:
         The context.
@@ -48,6 +54,7 @@ def context(global_config: GlobalConfig | None = None, unit: TemperatureUnit = T
         global_config=global_config if global_config is not None else GlobalConfig(),
         temperature_unit=unit,
         bridge_version=VERSION,
+        entity_areas=areas or {},
     )
 
 
@@ -91,6 +98,7 @@ def plan_of(
     global_config: GlobalConfig | None = None,
     unit: TemperatureUnit = TemperatureUnit.celsius,
     rate_limit: Mapping[str, RawJson] | None = None,
+    areas: Mapping[str, AreaRef] | None = None,
 ) -> SatellitePlan:
     """Build the plan of a satellite file with the given grants.
 
@@ -100,6 +108,7 @@ def plan_of(
         global_config: The global configuration.
         unit: The temperature unit.
         rate_limit: Optional satellite rate limit ``{count, seconds}``.
+        areas: Area by main entity id.
 
     Returns:
         The plan.
@@ -113,7 +122,7 @@ def plan_of(
             "grants": grants,
         }
     )
-    return build_plan(config, context(global_config, unit), guards if guards is not None else {})
+    return build_plan(config, context(global_config, unit, areas), guards if guards is not None else {})
 
 
 def snap(entity_id: str, state: str, **attributes: RawJson) -> EntitySnapshot:

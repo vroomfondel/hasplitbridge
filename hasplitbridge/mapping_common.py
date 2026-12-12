@@ -5,7 +5,8 @@ The common part of every discovery payload is built here: name, ``unique_id``, `
 
 How Home Assistant composes the displayed name (from reading the documentation, not from a running instance): MQTT
 entities have ``has_entity_name`` set, so the entity is shown as ``<device name> <name>``. The bridge always sends a
-device, so a satellite entity named ``Ceiling`` on the default device is shown as ``Bridge example Ceiling``. The
+device, so a satellite entity named ``Ceiling`` on the default device is shown as ``Bridge example Ceiling``; on the
+device of an area (below) it is shown as ``Example Room Ceiling``. The
 ``name`` is therefore only the entity part: the grant's ``name``, else the friendly name of the main entity, else the
 entity id. Naming the device after the entity and sending ``name: null`` would give the bare name, but that needs one
 device per entity and is left to decomposed grants that have a device of their own.
@@ -24,6 +25,7 @@ from hasplitbridge.mapping_types import GrantPlan
 from hasplitbridge.mapping_types import SatelliteEntity
 from hasplitbridge.mapping_types import StateChannel
 from hasplitbridge.payloads import is_valid_string
+from hasplitbridge.registry import AreaRef
 from hasplitbridge.topics import PAYLOAD_OFFLINE
 from hasplitbridge.topics import PAYLOAD_ONLINE
 
@@ -160,8 +162,25 @@ def display_name(plan: GrantPlan, snapshot: EntitySnapshot | None) -> str:
     return plan.grant_id
 
 
+def area_of(plan: GrantPlan) -> AreaRef | None:
+    """Find the usable area of the plan's main entity.
+
+    Args:
+        plan: The grant plan.
+
+    Returns:
+        The area, or None for a free button, an entity without area or an area whose cleaned name is empty.
+    """
+    entity_id = plan.main_entity_id
+    area = None if entity_id is None else plan.context.entity_areas.get(entity_id)
+    return area if area is not None and clean_text(area.name) else None
+
+
 def device_name(plan: GrantPlan) -> str:
-    """Choose the device name: the grant's ``device``, else ``Bridge <satellite>``.
+    """Choose the device name: the grant's ``device``, else the area name, else ``Bridge <satellite>``.
+
+    The area name is used as it is (no prefix), so that an entity reads ``<Area> <name>`` in the satellite. The
+    identifier (see :func:`device_block`) carries the satellite and the area id, so equal names cannot merge devices.
 
     Args:
         plan: The grant plan.
@@ -170,19 +189,36 @@ def device_name(plan: GrantPlan) -> str:
         The device name.
     """
     chosen = clean_text(plan.grant.device) if plan.grant.device is not None else ""
-    return chosen or f"Bridge {plan.context.satellite}"
+    if chosen:
+        return chosen
+    area = area_of(plan)
+    return clean_text(area.name) if area is not None else f"Bridge {plan.context.satellite}"
 
 
 def device_block(plan: GrantPlan) -> JsonValue:
     """Build the ``device`` block.
 
+    Without an explicit ``device`` in the grant, an entity with an area goes on the device of that area
+    (``hasplitbridge_<satellite>_area_<area_id>``, ``suggested_area`` is the area name). An explicit ``device`` keeps
+    the name-derived identifier and gets no ``suggested_area``: the grant may bundle entities of several areas.
+
     Args:
         plan: The grant plan.
 
     Returns:
-        ``{identifiers, manufacturer, name}``.
+        ``{identifiers, manufacturer, name}``, plus ``suggested_area`` for an area device.
     """
     name = device_name(plan)
+    area = area_of(plan)
+    if plan.grant.device is None or not clean_text(plan.grant.device):
+        if area is not None:
+            identifier = f"{ORIGIN_NAME}_{plan.context.satellite}_area_{area.area_id}"
+            return {
+                "identifiers": (identifier,),
+                "manufacturer": ORIGIN_NAME,
+                "name": name,
+                "suggested_area": clean_text(area.name),
+            }
     identifier = f"{ORIGIN_NAME}_{plan.context.satellite}_{slug(name)}"
     return {"identifiers": (identifier,), "manufacturer": ORIGIN_NAME, "name": name}
 

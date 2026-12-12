@@ -132,7 +132,7 @@ def test_state_events_are_validated_and_handed_over_on_the_reader_thread(server:
     link.connect()
     try:
         link.subscribe()
-        assert server.wait_for_subscriptions(4)
+        assert server.wait_for_subscriptions(5)
         server.push("state_changed", {"data": {"entity_id": "light.example_ceiling", "new_state": STATE}})
         server.push("state_changed", {"data": {"entity_id": "light.example_ceiling", "new_state": {"state": 1}}})
         server.push("state_changed", {"data": {"entity_id": "light.example_ceiling", "new_state": None}})
@@ -155,7 +155,10 @@ def test_state_events_are_validated_and_handed_over_on_the_reader_thread(server:
     assert set(collector.threads) == {"hassstuff-reader"}
 
 
-@pytest.mark.parametrize("event_type", ["entity_registry_updated", "device_registry_updated", "label_registry_updated"])
+@pytest.mark.parametrize(
+    "event_type",
+    ["entity_registry_updated", "device_registry_updated", "label_registry_updated", "area_registry_updated"],
+)
 def test_registry_events_notify_the_handler(server: FakeHomeAssistant, event_type: str) -> None:
     collector = Collector()
     link = make_link(server, collector=collector)

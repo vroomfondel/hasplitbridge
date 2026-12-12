@@ -43,6 +43,7 @@ from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping_common import ORIGIN_NAME
 from hasplitbridge.mapping_common import PAYLOAD_RESET
 from hasplitbridge.mapping_common import Config
+from hasplitbridge.mapping_common import area_of
 from hasplitbridge.mapping_common import base_config
 from hasplitbridge.mapping_common import clean_text
 from hasplitbridge.mapping_common import known_state
@@ -208,10 +209,19 @@ def media_device_block(plan: GrantPlan, snapshot: EntitySnapshot | None) -> Json
         snapshot: The state, if present.
 
     Returns:
-        ``{identifiers, manufacturer, name}``.
+        ``{identifiers, manufacturer, name}``, plus ``suggested_area`` (the cleaned area name of the main entity) if it
+        has an area.
     """
     identifier = f"{ORIGIN_NAME}_{plan.context.satellite}_{plan.grant_id}"
-    return {"identifiers": (identifier,), "manufacturer": ORIGIN_NAME, "name": media_device_name(plan, snapshot)}
+    block: dict[str, JsonValue] = {
+        "identifiers": (identifier,),
+        "manufacturer": ORIGIN_NAME,
+        "name": media_device_name(plan, snapshot),
+    }
+    area = area_of(plan)
+    if area is not None:
+        block["suggested_area"] = clean_text(area.name)
+    return block
 
 
 def volume_range(plan: GrantPlan) -> Range | None:

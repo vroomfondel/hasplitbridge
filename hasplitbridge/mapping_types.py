@@ -12,6 +12,7 @@ from typing import Annotated
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
+from pydantic import Field
 from pydantic import StringConstraints
 
 from hasplitbridge.grants import Action
@@ -22,6 +23,7 @@ from hasplitbridge.grants import Grant
 from hasplitbridge.grants import JsonValue
 from hasplitbridge.hamodel import TemperatureUnit
 from hasplitbridge.policy import GuardReason
+from hasplitbridge.registry import AreaRef
 from hasplitbridge.topics import Component
 from hasplitbridge.topics import TopicRoot
 
@@ -316,6 +318,8 @@ class PlanContext(BaseModel):
         global_config: The global configuration.
         temperature_unit: Temperature unit of the main instance.
         bridge_version: Version for the ``origin`` block.
+        entity_areas: Area of the granted main entities by entity id; empty offline (``acl``, ``satellite-yaml``),
+            where every entity then stays on the default device.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -325,6 +329,7 @@ class PlanContext(BaseModel):
     global_config: GlobalConfig
     temperature_unit: TemperatureUnit
     bridge_version: str
+    entity_areas: Mapping[str, AreaRef] = Field(default_factory=dict)
 
 
 class GrantPlan(BaseModel):

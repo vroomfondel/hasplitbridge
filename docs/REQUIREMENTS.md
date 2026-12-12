@@ -136,8 +136,15 @@ Notes on the keys:
 
 - Credentials for the main instance and for the brokers are never part of a grant file. They come from environment
   variables or files (US-001).
-- `device` defaults to one device per decomposed media player or remote, and otherwise to a default device per
-  satellite.
+- `device` defaults to one device per decomposed media player or remote. Any other entity without `device` goes on the
+  device of its area on the main instance (the entity's own area, else the area of its device; device `<Area name>`,
+  identifier `hasplitbridge_<satellite>_area_<area_id>`, discovery key `suggested_area` set to the area name), and an
+  entity without area goes on the default device `Bridge <satellite>`. An explicit `device` keeps its own device and
+  gets no `suggested_area`. The device of a media player or remote carries `suggested_area` if the entity has an area.
+  Home Assistant applies `suggested_area` only when it creates the device, so a later area change of the main
+  instance renames and regroups the satellite device (the bridge republishes the discovery configs on every registry
+  change) but does not move an existing device to another area. Without a read of the main instance (`acl`,
+  `satellite-yaml`) no area is known.
 - The `state` part of a media player is the state sensor; `title` is the title sensor.
 
 ### Keys of the global file
@@ -287,7 +294,8 @@ satellite:
 | `state`    | `sensor` (`state`)                                           | none                                        | display only (the state text)                                                                                     |                |
 
 All entities of one grant hang on ONE satellite device (named by `device`, else `name`, else the friendly name of the
-entity, else the entity id; the identifier derives from the grant id, so two media players never merge). The entity name
+entity, else the entity id; the identifier derives from the grant id, so two media players never merge; `suggested_area` is the area name of the
+entity if it has an area). The entity name
 is the part label (`Power`, `Play`, ..., `State`). Topics are `<root>/state/<grant_id>/<channel>` (state channels
 `power`, `volume`, `mute`, `source`, `title`, `state`) and `<root>/cmd/<grant_id>/<channel>`. Command payloads: `ON` or
 `OFF` (power, mute), `PRESS` (buttons), a plain decimal (volume: grant limit within 0 to 1, rejected outside, never
@@ -402,7 +410,7 @@ grant arises.
 
 - [ ] For every domain in the table "Domain mapping" the bridge publishes a discovery config and the state
 - [ ] Only the state and the attributes needed for the mapping are passed on, no other attributes
-- [ ] Every entity is attached in the satellite to a device taken from the grant file (`device`)
+- [ ] Every entity is attached in the satellite to a device taken from the grant file (`device`), else to the device of its area or the default device
 - [ ] An entity in mode `read` has no command topic in the satellite
 - [ ] Test: for every domain, an example state yields the expected discovery config and the expected state
 

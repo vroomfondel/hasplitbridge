@@ -33,6 +33,7 @@ from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping_common import ORIGIN_NAME
 from hasplitbridge.mapping_common import PAYLOAD_RESET
 from hasplitbridge.mapping_common import Config
+from hasplitbridge.mapping_common import area_of
 from hasplitbridge.mapping_common import base_config
 from hasplitbridge.mapping_common import clean_text
 from hasplitbridge.mapping_common import slug
@@ -202,8 +203,8 @@ def remote_device_block(plan: GrantPlan, snapshot: EntitySnapshot | None) -> Jso
         snapshot: The state, if present.
 
     Returns:
-        ``{identifiers, manufacturer, name}``; the identifier derives from the grant id unless the grant names a
-        ``device`` explicitly.
+        ``{identifiers, manufacturer, name}``, plus ``suggested_area`` if the remote has an area; the identifier
+        derives from the grant id unless the grant names a ``device`` explicitly.
 
     Raises:
         TypeError: If the plan belongs to a free button (a programming error).
@@ -214,7 +215,11 @@ def remote_device_block(plan: GrantPlan, snapshot: EntitySnapshot | None) -> Jso
     name = _device_name(grant, snapshot)
     tail = slug(name) if grant.device is not None and clean_text(grant.device) else grant.grant_id
     identifier = f"{ORIGIN_NAME}_{plan.context.satellite}_{tail}"
-    return {"identifiers": (identifier,), "manufacturer": ORIGIN_NAME, "name": name}
+    block: dict[str, JsonValue] = {"identifiers": (identifier,), "manufacturer": ORIGIN_NAME, "name": name}
+    area = area_of(plan)
+    if area is not None:
+        block["suggested_area"] = clean_text(area.name)
+    return block
 
 
 def _config(plan: GrantPlan, entity: SatelliteEntity, snapshot: EntitySnapshot | None, name: str) -> Config:

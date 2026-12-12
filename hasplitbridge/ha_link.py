@@ -52,8 +52,9 @@ REGISTRY_EVENT_TYPES: tuple[str, ...] = (
     "entity_registry_updated",
     "device_registry_updated",
     "label_registry_updated",
+    "area_registry_updated",
 )
-"""Events after which the guard classification may change (labels live on entities, devices and in their registry)."""
+"""Events after which the guard classification or the area of an entity may change."""
 
 
 def _plain(value: JsonValue) -> LibJsonValue:
