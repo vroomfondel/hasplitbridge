@@ -133,6 +133,17 @@ mqtt:
 
 That tracker can be attached to a `person`. The main instance derives `home` and every other zone from the coordinates with its own zones; the satellite never sends a state. A position is forwarded at once or dropped, never queued. `hasplitbridge acl` adds `topic write <root>/presence/#` for the satellite only if its file has a `presence` block. A satellite reports whatever it wants, so a position can be forged: do not let it open anything.
 
+### Showing trackers in a satellite
+
+The opposite direction needs no extra block: a `person` or `device_tracker` of the main instance is granted like a sensor (always display only) and appears in the satellite as an MQTT `device_tracker`:
+
+```yaml
+grants:
+  - entity: person.example_person
+```
+
+The bridge forwards only the numeric position fields listed above. Without valid coordinates it reports the home zone for the state `home`, no zone for `not_home`, and nothing otherwise; no zone name and no other attribute of the main instance reaches the satellite. The satellite derives its own zones from the coordinates.
+
 ## Commands
 
 | Command          | Purpose                                                                              |

@@ -94,6 +94,7 @@ class StateChannel(StrEnum):
     title = "title"  # type: ignore[assignment]  # the channel name shadows str.title
     remote_power = "remote_power"
     remote_activity = "remote_activity"
+    location = "location"
 
 
 class CommandChannel(StrEnum):
@@ -142,6 +143,7 @@ class EntityKind(StrEnum):
     number_sensor = "number_sensor"
     select_sensor = "select_sensor"
     text_sensor = "text_sensor"
+    tracker = "tracker"
     media_power = "media_power"
     media_button = "media_button"
     media_volume = "media_volume"

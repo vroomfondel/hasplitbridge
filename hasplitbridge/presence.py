@@ -2,9 +2,10 @@
 
 A satellite publishes the position of a tracker (typically the phone of its user) as a JSON object to
 ``<root>/presence/<tracker_id>``. The bridge accepts only trackers named in the satellite file, only the fixed numeric
-fields of :data:`FIELDS` and only values inside their ranges, then re-serialises the object itself and has the main
-instance publish it (``mqtt.publish``, retained) on ``<presence_topic_prefix>/<satellite>/<tracker_id>``. An MQTT
-``device_tracker`` of the main instance reads that topic as its ``json_attributes_topic``.
+fields of :data:`hasplitbridge.position.FIELDS` and only values inside their ranges, then re-serialises the object
+itself and has the main instance publish it (``mqtt.publish``, retained) on
+``<presence_topic_prefix>/<satellite>/<tracker_id>``. An MQTT ``device_tracker`` of the main instance reads that topic
+as its ``json_attributes_topic``.
 
 The satellite never sends a state such as ``home`` or a zone: the main instance derives the zones from the
 coordinates with its own zone definitions. No text of the satellite reaches the main instance, only numbers.
@@ -14,7 +15,6 @@ the bridge allows. The module is pure: no I/O, and nothing here logs a coordinat
 """
 
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -24,6 +24,9 @@ from hasplitbridge.commands import ServiceCall
 from hasplitbridge.grants import GlobalConfig
 from hasplitbridge.grants import SatelliteConfig
 from hasplitbridge.grants import presence_main_topic
+from hasplitbridge.position import FIELDS
+from hasplitbridge.position import in_range
+from hasplitbridge.position import is_number
 from hasplitbridge.topics import TopicRoot
 
 MAX_PRESENCE_PAYLOAD_BYTES: int = 512
@@ -31,35 +34,6 @@ MAX_PRESENCE_PAYLOAD_BYTES: int = 512
 
 PRESENCE_QOS: int = 1
 """QoS the main instance publishes the position with."""
-
-
-@dataclass(frozen=True)
-class FieldSpec:
-    """Range of one numeric field of a position.
-
-    Attributes:
-        minimum: Smallest accepted value (inclusive).
-        maximum: Largest accepted value (inclusive).
-        required: Whether a position without this field is rejected.
-    """
-
-    minimum: float
-    maximum: float
-    required: bool = False
-
-
-FIELDS: Mapping[str, FieldSpec] = MappingProxyType(
-    {
-        "latitude": FieldSpec(-90.0, 90.0, required=True),
-        "longitude": FieldSpec(-180.0, 180.0, required=True),
-        "gps_accuracy": FieldSpec(0.0, 1_000_000.0),
-        "altitude": FieldSpec(-1_000.0, 100_000.0),
-        "vertical_accuracy": FieldSpec(0.0, 1_000_000.0),
-        "course": FieldSpec(0.0, 360.0),
-        "speed": FieldSpec(0.0, 1_000.0),
-    }
-)
-"""The complete set of accepted fields (names as the Home Assistant companion app reports them) and their ranges."""
 
 
 class PresenceReason(StrEnum):
@@ -181,11 +155,9 @@ def _position(raw: Mapping[str, object]) -> dict[str, float] | PresenceReason:
                 return PresenceReason.invalid_payload
             continue
         value = raw[name]
-        if isinstance(value, bool) or not isinstance(value, int | float):
+        if isinstance(value, bool) or not isinstance(value, int | float) or not is_number(value):
             return PresenceReason.invalid_payload
-        if isinstance(value, float) and not math.isfinite(value):
-            return PresenceReason.invalid_payload
-        if not spec.minimum <= value <= spec.maximum:
+        if not in_range(value, spec):
             return PresenceReason.value_out_of_range
         position[name] = float(value)
     return position

@@ -72,6 +72,8 @@ class Domain(StrEnum):
     script = "script"
     sensor = "sensor"
     binary_sensor = "binary_sensor"
+    person = "person"
+    device_tracker = "device_tracker"
     media_player = "media_player"
     remote = "remote"
 
@@ -137,7 +139,9 @@ KEY_PATTERN = r"^[a-z0-9_]+$"
 TOPIC_PREFIX_PATTERN = r"^[a-z0-9_-]+(/[a-z0-9_-]+)*$"
 """Regular expression for the topic prefix: segments of ``[a-z0-9_-]`` separated by ``/``, no wildcards."""
 
-DISPLAY_ONLY_DOMAINS: frozenset[Domain] = frozenset({Domain.sensor, Domain.binary_sensor})
+DISPLAY_ONLY_DOMAINS: frozenset[Domain] = frozenset(
+    {Domain.sensor, Domain.binary_sensor, Domain.person, Domain.device_tracker}
+)
 """Domains that can never be controlled."""
 
 DECOMPOSED_DOMAINS: frozenset[Domain] = frozenset({Domain.media_player, Domain.remote})

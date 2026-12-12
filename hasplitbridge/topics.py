@@ -44,6 +44,7 @@ class Component(StrEnum):
     SCENE = "scene"
     SENSOR = "sensor"
     BINARY_SENSOR = "binary_sensor"
+    DEVICE_TRACKER = "device_tracker"
 
 
 @dataclass(frozen=True)
