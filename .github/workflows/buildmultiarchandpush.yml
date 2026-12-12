@@ -1,15 +1,13 @@
 name: BuildAndPushMultiarch
 
-# Prepared but NOT triggered automatically: manual runs only.
-# To build and push after every successful "lintnmypyntests" run on main, add the
-# workflow_run block below to the `on:` section again.
+# Builds and pushes after every successful "lintnmypyntests" run on main; manual runs are possible as well.
 on:
   workflow_dispatch:
-#  workflow_run:
-#    workflows: ["lintnmypyntests"]
-#    branches: ["main"]
-#    types:
-#      - completed
+  workflow_run:
+    workflows: ["lintnmypyntests"]
+    branches: ["main"]
+    types:
+      - completed
 
 permissions:
   contents: read
@@ -18,7 +16,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # manual runs always proceed; a workflow_run trigger (if enabled) runs only after a successful test run
+    # manual runs always proceed; a workflow_run trigger runs only after a successful test run
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     steps:
       - name: Checkout

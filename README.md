@@ -248,7 +248,7 @@ Requires Python 3.14. Dependencies and tool configuration live in `pyproject.tom
 | `make container`       | Build the multi-arch image (amd64 + arm64) and push it to ghcr.io.          |
 | `make build`           | Alias of `make container`.                                                  |
 
-The helper scripts live in `repo_scripts/`. The container image is `ghcr.io/vroomfondel/hasplitbridge`. The image workflow in `.github/workflows/` runs only on manual dispatch, there is no PyPI workflow, and nothing is published automatically.
+The helper scripts live in `repo_scripts/`. The container image is `ghcr.io/vroomfondel/hasplitbridge`. The image workflow in `.github/workflows/` builds and pushes the image after every successful test run on `main` (and on manual dispatch); there is no PyPI workflow, PyPI releases are manual.
 
 ## License
 
