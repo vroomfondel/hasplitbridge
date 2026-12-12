@@ -21,7 +21,7 @@ PAYLOAD_OFFLINE: str = "offline"
 """Payload of an unavailable bridge or satellite (also used as last will)."""
 
 PRESENCE_SEGMENT: str = "presence"
-"""Segment below the root that is reserved for a later addition; no other topic may use it."""
+"""Segment below the root for the presence return path (satellite to main instance); no other topic may use it."""
 
 _PREFIX_SEGMENT = re.compile(r"[a-z0-9_-]+")
 _NAME = re.compile(r"[a-z0-9_]+")
@@ -70,6 +70,17 @@ class StateTopic:
 
     grant_id: str
     channel: str
+
+
+@dataclass(frozen=True)
+class PresenceTopic:
+    """A parsed presence topic.
+
+    Attributes:
+        tracker_id: Identifier of the tracker the position belongs to.
+    """
+
+    tracker_id: str
 
 
 @dataclass(frozen=True)
@@ -227,9 +238,23 @@ class TopicRoot:
         """
         return f"{self.root}/status"
 
+    def presence(self, tracker_id: str) -> str:
+        """Build the presence topic a satellite publishes the position of one tracker to.
+
+        Args:
+            tracker_id: Tracker id matching ``[a-z0-9_]+``.
+
+        Returns:
+            ``<root>/presence/<tracker_id>``.
+
+        Raises:
+            ValueError: If the tracker id is invalid.
+        """
+        return f"{self.root}/{PRESENCE_SEGMENT}/{_require_id(tracker_id, 'tracker id')}"
+
     @property
-    def presence_reserved(self) -> str:
-        """The reserved presence filter; nothing may use it yet.
+    def filter_presence(self) -> str:
+        """Subscription filter for all presence messages.
 
         Returns:
             ``<root>/presence/#``.
@@ -320,6 +345,20 @@ class TopicRoot:
         if not (_is_id(parts[1]) and _is_id(parts[2])):
             return None
         return StateTopic(grant_id=parts[1], channel=parts[2])
+
+    def parse_presence(self, topic: str) -> PresenceTopic | None:
+        """Strictly parse a presence topic.
+
+        Args:
+            topic: The received topic.
+
+        Returns:
+            The tracker id, or None if the topic is not exactly ``<root>/presence/<tracker_id>``.
+        """
+        parts = self._rest(topic)
+        if parts is None or len(parts) != 2 or parts[0] != PRESENCE_SEGMENT or not _is_id(parts[1]):
+            return None
+        return PresenceTopic(tracker_id=parts[1])
 
     def parse_discovery_config(self, topic: str) -> DiscoveryTopic | None:
         """Strictly parse a discovery config topic.

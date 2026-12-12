@@ -112,12 +112,13 @@ def acl_output(
                 root=TopicRoot(prefix, s.satellite),
                 satellite_user=(users or {}).get(s.satellite),
                 bridge_user=bridge_user,
+                presence=s.presence is not None,
             )
             for s in chosen
         ]
         if satellite is not None:
             entry = entries[0]
-            return render_acl(entry.root, entry.satellite_user or entry.root.name, bridge_user)
+            return render_acl(entry.root, entry.satellite_user or entry.root.name, bridge_user, entry.presence)
         return render_combined(entries)
     except ValueError as exc:
         raise InputError(str(exc)) from exc

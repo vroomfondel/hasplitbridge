@@ -25,11 +25,13 @@ class AclSatellite:
         root: Topic root of the satellite.
         satellite_user: MQTT user of the satellite, or None for the satellite's name.
         bridge_user: MQTT user of the bridge on this broker, or None for ``bridge``.
+        presence: Whether the satellite may report positions (write access to ``presence/#``).
     """
 
     root: TopicRoot
     satellite_user: str | None = None
     bridge_user: str | None = None
+    presence: bool = False
 
 
 def _check_user(user: str, label: str) -> None:
@@ -46,13 +48,14 @@ def _check_user(user: str, label: str) -> None:
         raise ValueError(f"invalid {label}: {user!r}")
 
 
-def _body(root: TopicRoot, satellite_user: str, bridge_user: str) -> str:
+def _body(root: TopicRoot, satellite_user: str, bridge_user: str, presence: bool = False) -> str:
     """Build the user sections of one broker.
 
     Args:
         root: Topic root of the satellite.
         satellite_user: MQTT user of the satellite.
         bridge_user: MQTT user of the bridge.
+        presence: Whether the satellite may write below ``presence/``.
 
     Returns:
         The two user sections separated by a blank line, ending with a newline.
@@ -71,14 +74,13 @@ def _body(root: TopicRoot, satellite_user: str, bridge_user: str) -> str:
         f"topic read {r}/state/#\n"
         f"topic read {r}/bridge/status\n"
         f"topic write {r}/cmd/#\n"
-        f"topic write {r}/status\n"
-        "\n"
+        f"topic write {r}/status\n" + (f"topic write {r}/presence/#\n" if presence else "") + "\n"
         f"user {bridge_user}\n"
         f"topic readwrite {r}/#\n"
     )
 
 
-def render_acl(root: TopicRoot, satellite_user: str, bridge_user: str) -> str:
+def render_acl(root: TopicRoot, satellite_user: str, bridge_user: str, presence: bool = False) -> str:
     """Render the ACL file of one satellite's broker.
 
     Args:
@@ -86,6 +88,7 @@ def render_acl(root: TopicRoot, satellite_user: str, bridge_user: str) -> str:
         satellite_user: MQTT user of the satellite; it may only read discovery, state and bridge status and only
             write commands and its own status.
         bridge_user: MQTT user of the bridge; it gets read and write access below the root.
+        presence: Whether the satellite may additionally write positions below ``presence/``.
 
     Returns:
         The byte-stable ACL text with header and trailing newline.
@@ -94,7 +97,7 @@ def render_acl(root: TopicRoot, satellite_user: str, bridge_user: str) -> str:
         ValueError: If a user name is empty or contains whitespace, control characters, ``#`` or ``+``, or if both
             names are equal.
     """
-    return _HEADER + "\n" + _body(root, satellite_user, bridge_user)
+    return _HEADER + "\n" + _body(root, satellite_user, bridge_user, presence)
 
 
 def render_combined(satellites: Sequence[AclSatellite]) -> str:
@@ -116,6 +119,7 @@ def render_combined(satellites: Sequence[AclSatellite]) -> str:
         bridge_user = item.bridge_user if item.bridge_user is not None else DEFAULT_BRIDGE_USER
         sections.append(
             f"# ==== Satellite: {name} ====\n"
-            f"# Belongs on the MQTT broker of satellite {name} only.\n" + _body(item.root, sat_user, bridge_user)
+            f"# Belongs on the MQTT broker of satellite {name} only.\n"
+            + _body(item.root, sat_user, bridge_user, item.presence)
         )
     return _HEADER + "".join("\n" + s for s in sections)

@@ -572,17 +572,77 @@ class RemoteButton(_Model):
     device: NonEmptyStr | None = None
 
 
+class PresenceTracker(_Model):
+    """One tracker whose position a satellite may report (return path for presence).
+
+    Attributes:
+        id: Tracker id, ``[a-z0-9_]+``; the last segment of the topic on both brokers.
+    """
+
+    id: Annotated[str, StringConstraints(strict=True, pattern=KEY_PATTERN, max_length=64)]
+
+
+DEFAULT_PRESENCE_RATE_LIMIT: RateLimit = RateLimit(count=30, seconds=60.0)
+"""Positions accepted per tracker when the ``presence`` block names no ``rate_limit``."""
+
+
+class PresenceConfig(_Model):
+    """The ``presence`` block of a satellite file: which positions the satellite may report to the main instance.
+
+    Attributes:
+        trackers: The trackers, at least one, with unique ids.
+        rate_limit: Limit per tracker; a position over the limit is discarded.
+    """
+
+    trackers: Annotated[tuple[PresenceTracker, ...], Field(min_length=1, max_length=16)]
+    rate_limit: RateLimit = DEFAULT_PRESENCE_RATE_LIMIT
+
+    @model_validator(mode="after")
+    def _check_unique(self) -> Self:
+        """Reject a tracker id that occurs twice.
+
+        Returns:
+            The unchanged model.
+
+        Raises:
+            ValueError: If two trackers share an id.
+        """
+        ids = [tracker.id for tracker in self.trackers]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate tracker id")
+        return self
+
+    def has_tracker(self, tracker_id: str) -> bool:
+        """Tell whether a tracker id is configured.
+
+        Args:
+            tracker_id: The candidate id.
+
+        Returns:
+            True if a tracker with this id exists.
+        """
+        return any(tracker.id == tracker_id for tracker in self.trackers)
+
+
+PRESENCE_SERVICE: str = "mqtt.publish"
+"""The only service the presence return path ever calls on the main instance."""
+
+
 class GlobalConfig(_Model):
     """Contents of ``global.yaml``.
 
     Attributes:
         topic_prefix: Topic prefix, default ``sat``.
+        presence_topic_prefix: Prefix of the topics on the MAIN instance's broker that positions are published to.
         guarded_label: Label name that classifies an entity as guarded (FR-20), if configured.
         blocked_domains: Service domains for which no action is ever executed (FR-12).
         blocked_services: ``domain.service`` entries that are never called (FR-12).
     """
 
     topic_prefix: Annotated[str, StringConstraints(strict=True, pattern=TOPIC_PREFIX_PATTERN)] = "sat"
+    presence_topic_prefix: Annotated[str, StringConstraints(strict=True, pattern=TOPIC_PREFIX_PATTERN)] = (
+        "hasplitbridge/presence"
+    )
     guarded_label: NonEmptyStr | None = None
     blocked_domains: Annotated[
         frozenset[Annotated[str, StringConstraints(strict=True, pattern=KEY_PATTERN)]],
@@ -911,6 +971,7 @@ class SatelliteConfig(_Model):
         broker: Address of the satellite's broker.
         rate_limit: Optional satellite-wide rate limit.
         grants: All grants in file order.
+        presence: Optional return path for presence; None means the satellite may report no position.
     """
 
     path: Path
@@ -918,6 +979,7 @@ class SatelliteConfig(_Model):
     broker: Broker
     rate_limit: RateLimit | None = None
     grants: tuple[Grant, ...]
+    presence: PresenceConfig | None = None
 
 
 class BridgeConfig(_Model):
@@ -1264,7 +1326,7 @@ def _same_target(left: Grant, right: Grant) -> bool:
     return False
 
 
-_SATELLITE_KEYS = frozenset({"satellite", "broker", "rate_limit", "grants"})
+_SATELLITE_KEYS = frozenset({"satellite", "broker", "rate_limit", "grants", "presence"})
 """Keys allowed at the top level of a satellite file."""
 
 
@@ -1305,7 +1367,15 @@ def load_satellite(path: Path) -> SatelliteConfig:
         raise GrantFileError(path, "grants", "must be a list")
     grants = tuple(_parse_grant(path, index, item) for index, item in enumerate(raw_grants))
     _check_unique(path, grants)
-    return SatelliteConfig(path=path, satellite=name, broker=broker, rate_limit=rate_limit, grants=grants)
+    presence: PresenceConfig | None = None
+    if raw.get("presence") is not None:
+        try:
+            presence = PresenceConfig.model_validate(raw["presence"])
+        except ValidationError as exc:
+            raise GrantFileError(path, "presence", _format_errors(exc)) from exc
+    return SatelliteConfig(
+        path=path, satellite=name, broker=broker, rate_limit=rate_limit, grants=grants, presence=presence
+    )
 
 
 def _blocked_reason(grant: Grant, global_config: GlobalConfig) -> str | None:
@@ -1482,6 +1552,41 @@ def _topic_root(satellite: SatelliteConfig, global_config: GlobalConfig, global_
         raise GrantFileError(satellite.path, "satellite", f"invalid topic root ({exc}); see {origin}") from exc
 
 
+def presence_main_topic(global_config: GlobalConfig, satellite: str, tracker_id: str) -> str:
+    """Build the topic on the main instance's broker for one tracker of one satellite.
+
+    Args:
+        global_config: The global configuration (``presence_topic_prefix``).
+        satellite: Satellite name, ``[a-z0-9_]+``.
+        tracker_id: Tracker id, ``[a-z0-9_]+``.
+
+    Returns:
+        ``<presence_topic_prefix>/<satellite>/<tracker_id>``.
+    """
+    return f"{global_config.presence_topic_prefix}/{satellite}/{tracker_id}"
+
+
+def _check_presence(satellite: SatelliteConfig, global_config: GlobalConfig, global_path: Path | None) -> None:
+    """Check that a satellite's presence block is usable under the global configuration.
+
+    Args:
+        satellite: The satellite configuration.
+        global_config: The global configuration.
+        global_path: Path of the global file for the message, None if defaults are used.
+
+    Raises:
+        GrantFileError: If ``mqtt.publish`` is globally blocked or a topic on the main broker would be too long.
+    """
+    if satellite.presence is None:
+        return
+    origin = str(global_path) if global_path is not None else "the defaults"
+    if global_config.blocks_service(PRESENCE_SERVICE):
+        raise GrantFileError(satellite.path, "presence", f"needs {PRESENCE_SERVICE}, which is blocked in {origin}")
+    for tracker in satellite.presence.trackers:
+        if len(presence_main_topic(global_config, satellite.satellite, tracker.id)) > MAX_TOPIC_LENGTH:
+            raise GrantFileError(satellite.path, "presence", f"topic of tracker '{tracker.id}' would be too long")
+
+
 def load_config_dir(directory: Path, allow_no_satellites: bool = False) -> BridgeConfig:
     """Load a whole configuration directory.
 
@@ -1515,5 +1620,6 @@ def load_config_dir(directory: Path, allow_no_satellites: bool = False) -> Bridg
         names[satellite.satellite] = file
         _check_topics(file, _topic_root(satellite, global_config, found.global_path), satellite.grants)
         check_global_blocks(satellite, global_config, found.global_path)
+        _check_presence(satellite, global_config, found.global_path)
         satellites.append(satellite)
     return BridgeConfig(global_config=global_config, global_path=found.global_path, satellites=tuple(satellites))

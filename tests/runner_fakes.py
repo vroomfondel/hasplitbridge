@@ -53,13 +53,19 @@ def matches(topic_filter: str, topic: str) -> bool:
     return topic == topic_filter
 
 
-def satellite_config(name: str, *grants: Grant, rate_limit: Mapping[str, float] | None = None) -> SatelliteConfig:
+def satellite_config(
+    name: str,
+    *grants: Grant,
+    rate_limit: Mapping[str, float] | None = None,
+    presence: Mapping[str, object] | None = None,
+) -> SatelliteConfig:
     """Build a satellite file.
 
     Args:
         name: Satellite name.
         *grants: The grants.
         rate_limit: Optional ``{count, seconds}``.
+        presence: Optional ``presence`` block.
 
     Returns:
         The validated satellite configuration.
@@ -71,6 +77,7 @@ def satellite_config(name: str, *grants: Grant, rate_limit: Mapping[str, float] 
             "broker": Broker(host=f"broker-{name}.example.com", port=1883),
             "rate_limit": rate_limit,
             "grants": grants,
+            "presence": presence,
         }
     )
 

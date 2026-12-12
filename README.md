@@ -85,6 +85,54 @@ grants:
     data: {level: 2}
 ```
 
+## Presence return path
+
+If the companion app of a household member knows only the satellite, the main instance no longer learns where that phone is. A satellite file may therefore name trackers whose position the satellite reports back:
+
+```yaml
+presence:
+  trackers:
+    - id: phone
+  rate_limit: {count: 30, seconds: 60}   # optional, per tracker; this is the default
+```
+
+The satellite publishes a JSON object to `<root>/presence/<id>` (not retained), for example from an automation on its own `device_tracker`:
+
+```yaml
+automation:
+  - alias: Report phone position
+    triggers:
+      - trigger: state
+        entity_id: device_tracker.example_phone
+    conditions:
+      - condition: template
+        value_template: "{{ state_attr('device_tracker.example_phone', 'latitude') is number }}"
+    actions:
+      - action: mqtt.publish
+        data:
+          topic: sat/example/presence/phone
+          payload: >-
+            {% set keys = ['latitude', 'longitude', 'gps_accuracy', 'altitude', 'vertical_accuracy', 'course', 'speed'] %}
+            {% set ns = namespace(d={}) %}
+            {% for key in keys if state_attr('device_tracker.example_phone', key) is number %}
+              {% set ns.d = dict(ns.d, **{key: state_attr('device_tracker.example_phone', key)}) %}
+            {% endfor %}
+            {{ ns.d | tojson }}
+```
+
+The bridge accepts only configured trackers and only these numeric fields, each inside a fixed range; `latitude` and `longitude` are required. Anything else (a text such as `home`, a zone, an unknown key, a retained message, a value out of range) is discarded and logged without the values. An accepted position is serialised anew by the bridge and published by the main instance itself (`mqtt.publish`, retained) on `<presence_topic_prefix>/<satellite>/<id>`; `presence_topic_prefix` is a key of `global.yaml` and defaults to `hasplitbridge/presence`. The main instance needs the MQTT integration and one tracker per topic:
+
+```yaml
+mqtt:
+  - device_tracker:
+      name: Example phone
+      unique_id: hasplitbridge_presence_example_phone
+      json_attributes_topic: hasplitbridge/presence/example/phone
+      source_type: gps
+```
+
+That tracker can be attached to a `person`. The main instance derives `home` and every other zone from the coordinates with its own zones; the satellite never sends a state. A position is forwarded at once or dropped, never queued. `hasplitbridge acl` adds `topic write <root>/presence/#` for the satellite only if its file has a `presence` block. A satellite reports whatever it wants, so a position can be forged: do not let it open anything.
+
 ## Commands
 
 | Command          | Purpose                                                                              |
@@ -219,6 +267,7 @@ Without a `device:` key, `run` puts an entity on a satellite device named after 
 - Out-of-range values are rejected, never clamped.
 - No template evaluation.
 - Locks and gates have no default actions; every allowed action must be listed explicitly.
+- The presence return path forwards numbers only, to a topic fixed by the configuration; a reported position is untrusted and never a condition for a grant.
 
 ## Status
 

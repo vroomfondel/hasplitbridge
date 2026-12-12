@@ -648,7 +648,7 @@ Operation:
 
 ## Non-Goals
 
-- No return path for presence in the first version, see "Later additions".
+- The return path for presence was not part of the first version; it is described under "Return path for presence".
 - No time windows, time-dependent or state-dependent rules in the first version, see "Later additions".
 - No grants through labels and no automatic grant of new entities.
 - No access of satellites to history, logbook or statistics of the main instance.
@@ -665,15 +665,24 @@ Not part of the first version and not built. The design must merely not block th
 
 ### Return path for presence
 
-If the companion app knows only the satellite, the main instance no longer learns the location of the phone. If needed,
-the satellite returns it:
+Built after the first version. If the companion app knows only the satellite, the main instance no longer learns the
+location of the phone. The satellite returns it:
 
-- The satellite publishes `home` or `not_home` to a topic of its own broker (`sat/<name>/presence/#`).
-- The bridge validates the value and, through the API of the main instance, sets a helper (`input_boolean`) named in the
-  grant file. Any other value is discarded and logged.
-- If presence should be attached to the `person` entity, a helper is not enough, because `person` accepts only
-  `device_tracker`. In that case the bridge calls `mqtt.publish` through the API so that the main instance itself feeds
-  an MQTT `device_tracker`.
+- A satellite file may carry a `presence` block that names trackers (`id`, `[a-z0-9_]+`) and an optional rate limit per
+  tracker. Without the block the satellite may report nothing, and the generated ACL gives it no write access.
+- The satellite publishes a JSON object to `<root>/presence/<id>` on its broker. Accepted fields, all numeric:
+  `latitude` and `longitude` (required), `gps_accuracy`, `altitude`, `vertical_accuracy`, `course`, `speed`. Every
+  field has a fixed range; a value outside it is rejected, never clamped.
+- Any other key, any text (a state such as `home`, a zone name), a duplicate key, a non-finite number, an over-long
+  payload, an unknown tracker and a retained message are discarded. Every rejection has a reason from a fixed set and
+  is logged without the values of the message.
+- The bridge serialises an accepted position anew and calls `mqtt.publish` through the API of the main instance,
+  retained, on `<presence_topic_prefix>/<satellite>/<id>`. The prefix comes from `global.yaml`, the rest from the
+  satellite file; no part of the topic comes from a message. If `mqtt.publish` is globally blocked, a satellite file
+  with a `presence` block is refused.
+- The main instance feeds an MQTT `device_tracker` from that topic (`json_attributes_topic`), which a `person` accepts.
+  It derives the zones from the coordinates itself; the satellite's own notion of `home` is never transferred.
+- A position is forwarded at once or dropped (main instance unreachable, rate limit), never queued.
 - The satellite reports whatever it wants. Presence can therefore be forged.
 
 ### Conditional grants

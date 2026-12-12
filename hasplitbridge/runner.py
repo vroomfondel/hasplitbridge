@@ -94,13 +94,21 @@ from hasplitbridge.ports import MainInstancePort
 from hasplitbridge.ports import MainLinkError
 from hasplitbridge.ports import MainLinkHandlers
 from hasplitbridge.ports import StateChange
+from hasplitbridge.presence import PresenceAccepted
+from hasplitbridge.presence import PresenceDecision
+from hasplitbridge.presence import PresenceReason
+from hasplitbridge.presence import PresenceRejection
+from hasplitbridge.presence import decide_presence
+from hasplitbridge.presence import rejection
 from hasplitbridge.ratelimit import CommandRateLimiter
+from hasplitbridge.ratelimit import RateLimitRegistry
 from hasplitbridge.registry import MainInstanceData
 from hasplitbridge.registry import Registries
 from hasplitbridge.registry import classify_guards
 from hasplitbridge.topics import MAX_TOPIC_LENGTH
 from hasplitbridge.topics import PAYLOAD_OFFLINE
 from hasplitbridge.topics import PAYLOAD_ONLINE
+from hasplitbridge.topics import PRESENCE_SEGMENT
 from hasplitbridge.topics import CommandTopic
 from hasplitbridge.topics import TopicRoot
 
@@ -322,6 +330,7 @@ class Runner:
         self._guards: dict[str, GuardReason | None] = {}
         self._buffered: dict[str, StateChange] = {}
         self._limiter = CommandRateLimiter()
+        self._presence_limiter: RateLimitRegistry[tuple[str, str]] = RateLimitRegistry()
         self._satellites: dict[str, _Satellite] = {}
         for sat in config.satellites:
             root = TopicRoot(config.global_config.topic_prefix, sat.satellite)
@@ -1047,12 +1056,10 @@ class Runner:
         if satellite.subscribed or satellite.plan is None:
             return
         root = satellite.root
-        for topic_filter in (
-            root.filter_commands,
-            root.filter_satellite_status,
-            root.filter_discovery,
-            root.filter_state,
-        ):
+        filters = [root.filter_commands, root.filter_satellite_status, root.filter_discovery, root.filter_state]
+        if satellite.config.presence is not None:
+            filters.append(root.filter_presence)
+        for topic_filter in filters:
             satellite.link.subscribe(topic_filter)
         satellite.subscribed = True
 
@@ -1224,6 +1231,8 @@ class Runner:
         root = satellite.root
         if message.topic.startswith(root.discovery_prefix + "/") or message.topic.startswith(root.root + "/state/"):
             self._cleanup(satellite, message)
+        elif message.topic.startswith(f"{root.root}/{PRESENCE_SEGMENT}/"):
+            self._on_presence(satellite, message)
         else:
             self._on_command(satellite, message)
 
@@ -1388,6 +1397,66 @@ class Runner:
         else:
             record = log_record(decision, now, Result.executed)
         self._log_decision(satellite, record)
+
+    # -- presence --
+
+    def _on_presence(self, satellite: _Satellite, message: BrokerMessage) -> None:
+        """Decide a presence message and forward an accepted position to the main instance.
+
+        A position is forwarded at once or dropped, never queued: while the main instance is unreachable it is
+        discarded, and the next position of the phone replaces it anyway. No log line contains a coordinate.
+
+        Args:
+            satellite: The satellite whose link delivered the message.
+            message: The message.
+        """
+        name = satellite.config.satellite
+        decision: PresenceDecision = decide_presence(
+            satellite.config,
+            satellite.root,
+            self._config.global_config,
+            message.topic,
+            message.payload,
+            message.retained,
+        )
+        presence = satellite.config.presence
+        if isinstance(decision, PresenceAccepted) and presence is not None and self._main_connected:
+            limit = presence.rate_limit
+            key = (name, decision.tracker_id)
+            if not self._presence_limiter.allow(key, limit.count, limit.seconds, self._clocks.monotonic()):
+                decision = rejection(decision.tracker_id, PresenceReason.rate_limited)
+        if isinstance(decision, PresenceRejection):
+            self._log_presence_rejection(satellite, decision)
+            return
+        if not self._main_connected:
+            logger.warning(f"satellite {name}: presence {decision.tracker_id} dropped: {MAIN_DOWN_DETAIL}")
+            return
+        try:
+            self._main.call_service(decision.call)
+        except MainLinkError as exc:
+            logger.warning(f"satellite {name}: presence {decision.tracker_id} failed: {describe_error(exc)}")
+            return
+        logger.debug(f"satellite {name}: presence {decision.tracker_id} forwarded")
+
+    def _log_presence_rejection(self, satellite: _Satellite, decision: PresenceRejection) -> None:
+        """Log a discarded presence message; the WARNING line shares the satellite's rejection allowance.
+
+        Args:
+            satellite: The satellite.
+            decision: The rejection.
+        """
+        tracker = "-" if decision.tracker_id is None else decision.tracker_id
+        text = (
+            f"satellite {satellite.config.satellite}: presence {tracker} rejected: "
+            f"{decision.reason.value} ({decision.detail})"
+        )
+        allowed, suppressed = satellite.reject_budget.allow()
+        if not allowed:
+            logger.debug(text)
+            return
+        if suppressed:
+            self._log_suppressed(satellite, suppressed)
+        logger.warning(text)
 
     # -- shutdown --
 
