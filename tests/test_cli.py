@@ -1,5 +1,7 @@
 """Tests for the command line interface."""
 
+import re
+
 import pytest
 from typer.testing import CliRunner
 
@@ -11,6 +13,21 @@ COMMANDS: list[str] = ["run", "check", "acl", "suggest", "satellite-yaml"]
 runner = CliRunner()
 """Shared CLI test runner."""
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+"""ANSI styling sequences; typer forces styling if ``GITHUB_ACTIONS``, ``FORCE_COLOR`` or ``PY_COLORS`` is set."""
+
+
+def plain(text: str) -> str:
+    """Remove ANSI styling so that assertions see the text a user reads.
+
+    Args:
+        text: Captured CLI output.
+
+    Returns:
+        The output without styling sequences.
+    """
+    return _ANSI.sub("", text)
+
 
 def test_app_help() -> None:
     """The top-level help lists every command.
@@ -21,7 +38,7 @@ def test_app_help() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     for command in COMMANDS:
-        assert command in result.output
+        assert command in plain(result.output)
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -36,7 +53,7 @@ def test_command_help(command: str) -> None:
     """
     result = runner.invoke(app, [command, "--help"])
     assert result.exit_code == 0
-    assert "--config" in result.output
+    assert "--config" in plain(result.output)
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -51,4 +68,4 @@ def test_command_requires_config(command: str) -> None:
     """
     result = runner.invoke(app, [command])
     assert result.exit_code == 2
-    assert "--config" in result.output
+    assert "--config" in plain(result.output)
