@@ -13,6 +13,11 @@ permissions:
   contents: read
   packages: write
 
+# a newer build cancels an older one, so two builds never push the same tags at once
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
