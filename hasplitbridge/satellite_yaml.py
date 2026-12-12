@@ -31,6 +31,7 @@ import yaml
 from hasplitbridge.grants import Domain
 from hasplitbridge.grants import JsonValue
 from hasplitbridge.mapping import SatellitePlan
+from hasplitbridge.mapping_common import clean_text
 from hasplitbridge.mapping_media import media_device_name
 from hasplitbridge.mapping_types import GrantPlan
 
@@ -158,6 +159,27 @@ def _commands(ids: Mapping[str, str]) -> Section:
     return commands
 
 
+def _player_name(grant: GrantPlan) -> str:
+    """Choose the name of a Universal Media Player, from which Home Assistant derives its entity id.
+
+    Without ``device`` or ``name`` in the grant it is the object part of the main entity id, so the player gets the
+    same entity id as on the main instance (``media_player.example_tv``); the full entity id as name would give
+    ``media_player.media_player_example_tv``.
+
+    Args:
+        grant: The plan of a media player grant.
+
+    Returns:
+        The cleaned, non-empty name.
+    """
+    entity_grant = grant.entity_grant
+    if entity_grant is None:
+        return grant.grant_id
+    if any(value is not None and clean_text(value) for value in (entity_grant.device, entity_grant.name)):
+        return media_device_name(grant, None)
+    return clean_text(entity_grant.entity.partition(".")[2]) or grant.grant_id
+
+
 def media_player_entry(grant: GrantPlan) -> Section | None:
     """Build the Universal Media Player entry of one media player grant.
 
@@ -175,7 +197,7 @@ def media_player_entry(grant: GrantPlan) -> Section | None:
     ids = _entity_ids(grant)
     return {
         "platform": "universal",
-        "name": media_device_name(grant, None),
+        "name": _player_name(grant),
         "unique_id": f"hasplitbridge_{grant.context.satellite}_{grant.grant_id}",
         "attributes": _attributes(ids),
         "commands": _commands(ids),

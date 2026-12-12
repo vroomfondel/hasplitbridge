@@ -11,6 +11,7 @@ entity id. Naming the device after the entity and sending ``name: null`` would g
 device per entity and is left to decomposed grants that have a device of their own.
 """
 
+import html
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -89,7 +90,9 @@ def sendable(items: Iterable[str]) -> tuple[str, ...]:
 
 
 def clean_text(text: str) -> str:
-    """Make a foreign name safe for a payload: printable characters only, trimmed, capped.
+    """Make a foreign name safe for a payload: HTML entities decoded, printable characters only, trimmed, capped.
+
+    Some integrations deliver HTML-escaped names (``65&quot; TV``); they are decoded once before cleaning.
 
     Args:
         text: The name.
@@ -97,7 +100,7 @@ def clean_text(text: str) -> str:
     Returns:
         The cleaned name, possibly empty.
     """
-    printable = "".join(char for char in text if char.isprintable())
+    printable = "".join(char for char in html.unescape(text) if char.isprintable())
     return printable.strip()[:MAX_NAME_LENGTH]
 
 

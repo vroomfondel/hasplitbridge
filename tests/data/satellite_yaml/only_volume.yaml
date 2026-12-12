@@ -16,7 +16,7 @@
 
 media_player:
 - platform: universal
-  name: media_player.example_tv
+  name: example_tv
   unique_id: hasplitbridge_example_media_player_example_tv
   attributes:
     volume_level: number.example_tv_volume

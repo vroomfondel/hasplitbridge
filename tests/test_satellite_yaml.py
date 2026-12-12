@@ -317,6 +317,11 @@ NASTY_NAMES = [
 ]
 
 
+def test_player_without_name_uses_the_object_id_so_the_entity_id_matches_the_main_instance() -> None:
+    (player,) = players(render_package(tv(["power"])))
+    assert player["name"] == "example_tv"
+
+
 @pytest.mark.parametrize("name", NASTY_NAMES)
 def test_names_are_quoted_and_round_trip(name: str) -> None:
     plan = tv(["power"], name=name.strip() or "x")

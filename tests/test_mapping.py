@@ -676,6 +676,12 @@ def test_name_is_cleaned_of_control_characters() -> None:
     assert payload["name"] == "Plugevil"
 
 
+def test_html_escaped_friendly_name_is_decoded_once() -> None:
+    entity = "switch.example_plug"
+    payload = _discovery(plan_of(grant(entity)), snap(entity, "on", friendly_name="65&quot; TV &amp;amp; Hi-Fi"))[1]
+    assert payload["name"] == '65" TV &amp; Hi-Fi'
+
+
 def test_device_from_grant_with_slug_and_default_device() -> None:
     entity = "switch.example_plug"
     custom = _discovery(plan_of(grant(entity, device="Living Room!")), None)[1]
