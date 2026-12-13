@@ -210,3 +210,13 @@ def test_the_real_wrapper_satisfies_the_protocol_without_connecting() -> None:
 def test_the_fake_matches_the_protocol() -> None:
     wrapper: MqttWrapper = make_link()[1]
     assert wrapper.is_connected() is False
+
+
+def test_start_logs_the_address_tls_user_and_client_id(logs: list[str]) -> None:
+    link, _ = make_link(tls=True)
+    link.start()
+    text = "".join(logs)
+    assert (
+        "satellite example: connecting to broker broker.example.com:8883 (TLS on, system CA store), user bridge, "
+        "client id hasplitbridge-example"
+    ) in text

@@ -8,6 +8,7 @@ loosen a guard), whereas a malformed STATE is dropped with a warning.
 :func:`read_main_instance` is the read-only entry point for commands that only look at the main instance.
 """
 
+import time
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
@@ -38,6 +39,7 @@ from hasplitbridge.registry import MainInstanceData
 from hasplitbridge.registry import Registries
 from hasplitbridge.settings import HaCredentials
 from hasplitbridge.settings import Settings
+from hasplitbridge.settings import display_url
 
 type ClientFactory = Callable[[HassConfig, Callable[[BaseException | None], None]], HassWebSocket]
 """Creates the WebSocket client from its configuration and the disconnect hook."""
@@ -76,14 +78,23 @@ def _plain(value: JsonValue) -> LibJsonValue:
 class HaLink:
     """The WebSocket connection to the main instance behind :class:`MainInstancePort`."""
 
-    def __init__(self, credentials: HaCredentials, *, client_factory: ClientFactory = HassWebSocket) -> None:
+    def __init__(
+        self,
+        credentials: HaCredentials,
+        *,
+        client_factory: ClientFactory = HassWebSocket,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
         """Create the link; nothing connects before :meth:`connect`.
 
         Args:
             credentials: URL, token, TLS verification and timeout.
             client_factory: Creates the library client (tests may substitute it).
+            monotonic: Monotonic seconds for the duration of a read.
         """
         self._token = credentials.token.get_secret_value()
+        self._url = display_url(credentials.url)
+        self._monotonic = monotonic
         self._config = HassConfig(
             url=credentials.url,
             token=self._token,
@@ -138,10 +149,12 @@ class HaLink:
         Raises:
             MainLinkError: If connecting or authenticating fails.
         """
+        logger.info(f"connecting to main instance {self._url}")
         try:
             self._client.connect()
         except HassError as exc:
             raise self._error(exc) from exc
+        logger.info(f"main instance {self._url}: connected and authenticated")
 
     def close(self) -> None:
         """Close the connection; idempotent."""
@@ -172,6 +185,7 @@ class HaLink:
                 self._client.subscribe_events(self._on_registry_event, event_type)
         except HassError as exc:
             raise self._error(exc) from exc
+        logger.debug(f"main instance: subscribed to {', '.join((EVENT_STATE_CHANGED, *REGISTRY_EVENT_TYPES))}")
 
     def _on_state_event(self, event: JsonObject) -> None:
         """Library callback (reader thread): validate a ``state_changed`` event and pass it on.
@@ -180,8 +194,11 @@ class HaLink:
             event: The event object.
         """
         handlers = self._handlers
+        if handlers is None:
+            return
+        handlers.on_state_event()
         data = event.get("data")
-        if handlers is None or not isinstance(data, dict):
+        if not isinstance(data, dict):
             return
         entity_id = data.get("entity_id")
         if not isinstance(entity_id, str) or not handlers.wants_entity(entity_id):
@@ -219,6 +236,7 @@ class HaLink:
         Raises:
             MainLinkError: If a request fails or a registry entry or the unit is malformed.
         """
+        started = self._monotonic()
         try:
             raw_states = self._client.get_states()
             configuration = self._client.get_config()
@@ -237,7 +255,15 @@ class HaLink:
                     logger.warning(f"malformed state of granted entity {render_text(entity_id)} dropped")
         if malformed:
             logger.warning(f"{malformed} malformed state(s) of the main instance dropped")
-        return MainInstanceData(states=tuple(states), registries=registries, temperature_unit=self._unit(configuration))
+        unit = self._unit(configuration)
+        version = configuration.get("version")
+        logger.info(
+            f"main instance read in {self._monotonic() - started:.1f} s: Home Assistant "
+            f"{render_text(version) if isinstance(version, str) else 'unknown version'}, {len(states)} state(s), "
+            f"{len(registries.entities)} registry entities, {len(registries.devices)} devices, "
+            f"{len(registries.areas)} areas, {len(registries.labels)} labels, temperature unit {unit.value}"
+        )
+        return MainInstanceData(states=tuple(states), registries=registries, temperature_unit=unit)
 
     def _unit(self, configuration: JsonObject) -> TemperatureUnit:
         """Read the temperature unit from the core configuration.

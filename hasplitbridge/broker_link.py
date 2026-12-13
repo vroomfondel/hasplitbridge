@@ -148,6 +148,18 @@ class WrapperFactory(Protocol):
         ...
 
 
+def client_id(satellite: str) -> str:
+    """Return the MQTT client id of the bridge on a satellite's broker.
+
+    Args:
+        satellite: Satellite name.
+
+    Returns:
+        The client id.
+    """
+    return f"hasplitbridge-{satellite}"
+
+
 class BrokerLink:
     """The connection to the broker of one satellite behind :class:`BrokerPort`."""
 
@@ -168,6 +180,13 @@ class BrokerLink:
             wrapper_factory: Creates the MQTT wrapper (tests substitute a fake).
         """
         self._name = satellite.satellite
+        tls_text = "TLS off"
+        if satellite.broker.tls:
+            tls_text = "TLS on, CA file" if credentials.ca_file is not None else "TLS on, system CA store"
+        self._description = (
+            f"{satellite.broker.host}:{satellite.broker.port} ({tls_text}), user {credentials.username}, "
+            f"client id {client_id(satellite.satellite)}"
+        )
         tls: bool | MWTLSConfig = satellite.broker.tls
         if satellite.broker.tls and credentials.ca_file is not None:
             tls = MWTLSConfig(ca_certs=str(Path(credentials.ca_file)))
@@ -183,7 +202,7 @@ class BrokerLink:
             credentials.password.get_secret_value(),
             tls=tls,
             will=will,
-            client_id=f"hasplitbridge-{self._name}",
+            client_id=client_id(self._name),
             keepalive=KEEPALIVE_SECONDS,
         )
         self._handlers: BrokerHandlers | None = None
@@ -218,6 +237,7 @@ class BrokerLink:
 
     def start(self) -> None:
         """Start connecting in the background; an unreachable broker is retried with the library's back-off."""
+        logger.info(f"satellite {self._name}: connecting to broker {self._description}")
         self._wrapper.start()
 
     def stop(self) -> None:

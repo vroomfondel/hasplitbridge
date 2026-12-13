@@ -329,3 +329,43 @@ def test_l2_state_events_of_other_entities_are_not_validated_or_reported(server:
     finally:
         link.close()
     assert only.entity_id == "light.example_ceiling"
+
+
+def test_connect_and_read_log_the_address_and_a_summary(server: FakeHomeAssistant, logs: list[str]) -> None:
+    server.config = {"unit_system": {"temperature": "°C"}, "version": "2026.12.1"}
+    link = make_link(server)
+    link.connect()
+    try:
+        link.load()
+    finally:
+        link.close()
+    text = "".join(logs)
+    assert f"connecting to main instance {server.url}" in text
+    assert f"main instance {server.url}: connected and authenticated" in text
+    assert "Home Assistant 2026.12.1, 2 state(s), 1 registry entities, 1 devices, 1 areas, 1 labels" in text
+
+
+def test_every_state_event_is_counted_before_the_entity_filter(server: FakeHomeAssistant) -> None:
+    collector = Collector()
+    seen: Queue[bool] = Queue()
+    base = entity_filter_handlers(collector, frozenset({"light.example_ceiling"}))
+    link = make_link(server)
+    link.set_handlers(
+        MainLinkHandlers(
+            on_state_changed=base.on_state_changed,
+            on_registry_changed=base.on_registry_changed,
+            on_disconnected=base.on_disconnected,
+            wants_entity=base.wants_entity,
+            on_state_event=lambda: seen.put(True),
+        )
+    )
+    link.connect()
+    try:
+        link.subscribe()
+        assert server.wait_for_subscriptions(4)
+        server.push("state_changed", {"data": {"entity_id": "sensor.example_other", "new_state": {"state": 1}}})
+        server.push("state_changed", {"data": {"entity_id": "light.example_ceiling", "new_state": STATE}})
+        collector.states.get(timeout=5)
+    finally:
+        link.close()
+    assert seen.qsize() == 2

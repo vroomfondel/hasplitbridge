@@ -122,6 +122,11 @@ class RetryDue:
 
 
 @dataclass(frozen=True)
+class StatsDue:
+    """The statistics interval elapsed: log the traffic counters and schedule the next interval."""
+
+
+@dataclass(frozen=True)
 class Stop:
     """Shut the worker down: publish ``offline``, stop the links, close the main instance, end the loop."""
 
@@ -136,6 +141,7 @@ type Event = (
     | MqttMessageReceived
     | SatelliteStatus
     | RetryDue
+    | StatsDue
     | Stop
 )
 """Every event the worker understands."""

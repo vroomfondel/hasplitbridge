@@ -68,6 +68,7 @@ from hasplitbridge.events import RetryDue
 from hasplitbridge.events import RetryKind
 from hasplitbridge.events import SatelliteStatus
 from hasplitbridge.events import StateChanged
+from hasplitbridge.events import StatsDue
 from hasplitbridge.events import Stop
 from hasplitbridge.grants import BridgeConfig
 from hasplitbridge.grants import EntityGrant
@@ -105,6 +106,10 @@ from hasplitbridge.ratelimit import RateLimitRegistry
 from hasplitbridge.registry import MainInstanceData
 from hasplitbridge.registry import Registries
 from hasplitbridge.registry import classify_guards
+from hasplitbridge.stats import Metric
+from hasplitbridge.stats import TrafficCounters
+from hasplitbridge.stats import main_summary
+from hasplitbridge.stats import satellite_summary
 from hasplitbridge.topics import MAX_TOPIC_LENGTH
 from hasplitbridge.topics import PAYLOAD_OFFLINE
 from hasplitbridge.topics import PAYLOAD_ONLINE
@@ -174,6 +179,7 @@ class RunnerOptions:
         drop_log_interval_seconds: Minimum seconds between two warnings about dropped satellite messages.
         shutdown_budget_seconds: Time within which every satellite gets its ``offline`` attempts at shutdown.
         offline_attempts: Publish attempts of ``offline`` per satellite at shutdown.
+        stats_interval_seconds: Seconds between two statistics lines of the traffic counters; 0 turns them off.
     """
 
     birth_debounce_seconds: float = 30.0
@@ -183,6 +189,7 @@ class RunnerOptions:
     drop_log_interval_seconds: float = 10.0
     shutdown_budget_seconds: float = 20.0
     offline_attempts: int = 3
+    stats_interval_seconds: float = 300.0
 
 
 class _TimerScheduler:
@@ -239,6 +246,9 @@ class _Satellite:
         last_birth: Monotonic time of the last birth-triggered reconciliation.
         birth_deferred: Whether a debounced birth reconciliation is pending.
         published: Payload cache by topic of what this process believes is retained on the broker.
+        sent: Publishes confirmed by the broker since start.
+        unchanged: Publishes skipped since start because the cache already held the payload.
+        unconfirmed: Publishes the broker did not confirm since start.
     """
 
     config: SatelliteConfig
@@ -255,6 +265,9 @@ class _Satellite:
     last_birth: float | None = None
     birth_deferred: bool = False
     published: dict[str, str] = field(default_factory=dict)
+    sent: int = 0
+    unchanged: int = 0
+    unconfirmed: int = 0
 
 
 class Runner:
@@ -331,6 +344,8 @@ class Runner:
         self._buffered: dict[str, StateChange] = {}
         self._limiter = CommandRateLimiter()
         self._presence_limiter: RateLimitRegistry[tuple[str, str]] = RateLimitRegistry()
+        self._traffic = TrafficCounters()
+        self._stats_since = self._clocks.monotonic()
         self._satellites: dict[str, _Satellite] = {}
         for sat in config.satellites:
             root = TopicRoot(config.global_config.topic_prefix, sat.satellite)
@@ -344,6 +359,7 @@ class Runner:
                 on_registry_changed=lambda: self.submit(RegistryChanged()),
                 on_disconnected=self._on_main_lost,
                 wants_entity=self._granted.__contains__,
+                on_state_event=lambda: self._traffic.add(Metric.state_events),
             )
         )
 
@@ -402,6 +418,7 @@ class Runner:
         """
         with self._pending_lock:
             self._dropped[satellite] += 1
+        self._traffic.add(Metric.messages_dropped, satellite)
         allowed, suppressed = self._drop_budgets[satellite].allow()
         if allowed:
             logger.warning(
@@ -428,6 +445,7 @@ class Runner:
             change: The change.
         """
         if change.entity_id in self._granted:
+            self._traffic.add(Metric.granted_state_events)
             self.submit(StateChanged(change))
 
     def _on_main_lost(self, reason: str) -> None:
@@ -458,6 +476,7 @@ class Runner:
             Args:
                 message: The message.
             """
+            self._traffic.add(Metric.messages_in, satellite)
             topic = message.topic
             if topic == status_topic:
                 if len(message.payload) > MAX_PAYLOAD_BYTES:
@@ -516,6 +535,13 @@ class Runner:
         self._connector = threading.Thread(target=self._connector_loop, name="hasplitbridge-main-link", daemon=True)
         self._worker.start()
         self._connector.start()
+        self.schedule_stats()
+
+    def schedule_stats(self) -> None:
+        """Schedule the next statistics line, unless the interval is 0."""
+        interval = self._options.stats_interval_seconds
+        if interval > 0:
+            self._schedule(interval, StatsDue())
 
     def request_stop(self) -> None:
         """Ask the runner to stop; safe to call from a signal handler (only sets flags)."""
@@ -692,8 +718,22 @@ class Runner:
                 self._on_satellite_status(name, payload, retained)
             case RetryDue(kind=kind, satellite=name):
                 self._on_retry(kind, name)
+            case StatsDue():
+                self._log_stats()
+                self.schedule_stats()
             case Stop():
                 self._on_stop()
+
+    # -- statistics --
+
+    def _log_stats(self) -> None:
+        """Log the traffic counters of the elapsed interval (one line for the main instance, one per satellite)."""
+        now = self._monotonic()
+        seconds, self._stats_since = now - self._stats_since, now
+        snapshot = self._traffic.take()
+        logger.info(main_summary(snapshot, seconds, self._main_connected))
+        for name, satellite in self._satellites.items():
+            logger.info(satellite_summary(snapshot, name, seconds, satellite.link_connected))
 
     # -- retries --
 
@@ -896,12 +936,18 @@ class Runner:
         if not self._apply_change(change):
             return
         current = self._snapshots.get(entity_id)
+        logger.debug(
+            f"state of {entity_id}: {'-' if previous is None else render_text(previous.state)} -> "
+            f"{'-' if current is None else render_text(current.state)}"
+        )
         if current is not None and (previous is None or previous.device_class != current.device_class):
             self._reclassify((entity_id,))
         self._for_each(lambda satellite: self._publish_entity(satellite, entity_id), "publishing a state")
 
     def _on_registry_changed(self) -> None:
         """Reload the registries and rebuild the affected plans (FR-21); remember it if the main instance is down."""
+        self._traffic.add(Metric.registry_events)
+        logger.debug("registry change of the main instance received")
         if not self._main_connected:
             self._registry_reload_pending = True
             return
@@ -915,6 +961,7 @@ class Runner:
         state publishing continue. This is stricter than rejecting only the grants without an explicit action list,
         and simpler to audit.
         """
+        self._traffic.add(Metric.registry_reloads)
         try:
             registries = self._main.load_registries()
         except MainLinkError as exc:
@@ -926,6 +973,10 @@ class Runner:
             return
         self._registries_dirty = False
         self._registry_attempt = 0
+        logger.debug(
+            f"registries reloaded: {len(registries.entities)} entities, {len(registries.devices)} devices, "
+            f"{len(registries.areas)} areas, {len(registries.labels)} labels"
+        )
         before = self._registries.area_refs(self._granted)
         self._registries = registries
         self._warn_unmatched_label(registries)
@@ -1037,6 +1088,8 @@ class Runner:
             if satellite.link_connected:
                 satellite.needs_reconcile = not self._publish(satellite, satellite.root.bridge_status, PAYLOAD_OFFLINE)
             return
+        if full or old_plan is None:
+            self._log_plan(new_plan)
         if not satellite.link_connected:
             return
         if old_plan is not None:
@@ -1046,6 +1099,21 @@ class Runner:
             for topic in sorted(obsolete):
                 self._publish(satellite, topic, "")
         self._reconcile(satellite, full=full)
+
+    @staticmethod
+    def _log_plan(plan: SatellitePlan) -> None:
+        """Log the size of a plan: grants, satellite entities and how many grants are guarded or display-only.
+
+        Args:
+            plan: The plan.
+        """
+        entities = sum(len(grant_plan.entities) for grant_plan in plan.grants)
+        guarded = sum(1 for grant_plan in plan.grants if grant_plan.guard is not None)
+        display_only = sum(1 for grant_plan in plan.grants if not grant_plan.effective)
+        logger.info(
+            f"satellite {plan.satellite}: plan with {len(plan.grants)} grant(s), {entities} satellite entities, "
+            f"{guarded} guarded, {display_only} without actions"
+        )
 
     def _ensure_subscribed(self, satellite: _Satellite) -> None:
         """Subscribe the filters of a satellite that has a plan (once); retained leftovers then arrive for clean-up.
@@ -1062,6 +1130,7 @@ class Runner:
         for topic_filter in filters:
             satellite.link.subscribe(topic_filter)
         satellite.subscribed = True
+        logger.info(f"satellite {satellite.config.satellite}: subscribed to {', '.join(filters)}")
 
     # -- publishing --
 
@@ -1076,14 +1145,26 @@ class Runner:
         Returns:
             True if the message is published (or was already), False if the broker did not confirm it.
         """
+        name = satellite.config.satellite
         if payload and satellite.published.get(topic) == payload:
+            satellite.unchanged += 1
+            self._traffic.add(Metric.unchanged, name)
             return True
         if not satellite.link_connected:
             return False
         if not satellite.link.publish_retained(topic, payload):
-            logger.warning(f"satellite {satellite.config.satellite}: publish to {render_text(topic)} not confirmed")
+            logger.warning(f"satellite {name}: publish to {render_text(topic)} not confirmed")
+            satellite.unconfirmed += 1
+            self._traffic.add(Metric.unconfirmed, name)
             satellite.needs_reconcile = True
             return False
+        satellite.sent += 1
+        self._traffic.add(Metric.published, name)
+        if payload:
+            logger.debug(f"satellite {name}: published {render_text(topic)} ({len(payload.encode())} bytes)")
+            logger.trace(f"satellite {name}: payload of {render_text(topic)}: {render_text(payload)}")
+        else:
+            logger.debug(f"satellite {name}: deleted retained {render_text(topic)}")
         if payload:
             satellite.published[topic] = payload
         else:
@@ -1138,11 +1219,22 @@ class Runner:
             return
         if full:
             satellite.published.clear()
+        started = self._monotonic()
+        before = (satellite.sent, satellite.unchanged, satellite.unconfirmed)
         complete = True
+        discovery = 0
         for message in plan.discovery_messages(self._discovery_view()):
+            discovery += 1
             complete = self._publish(satellite, message.topic, message.payload) and complete
+        states = 0
         for message in plan.state_messages(self._snapshots):
+            states += 1
             complete = self._publish(satellite, message.topic, message.payload) and complete
+        sent, unchanged, unconfirmed = (
+            satellite.sent - before[0],
+            satellite.unchanged - before[1],
+            satellite.unconfirmed - before[2],
+        )
         satellite.needs_reconcile = not complete
         status_topic = satellite.root.bridge_status
         if self._main_connected and complete:
@@ -1151,7 +1243,9 @@ class Runner:
             self._publish(satellite, status_topic, PAYLOAD_OFFLINE)
         logger.info(
             f"satellite {satellite.config.satellite}: reconciled ({'complete' if complete else 'incomplete'}), "
-            f"bridge {'online' if self._main_connected and complete else 'offline'}"
+            f"bridge {'online' if self._main_connected and complete else 'offline'}; {discovery} discovery and "
+            f"{states} state message(s): {sent} published, {unchanged} unchanged, {unconfirmed} unconfirmed, "
+            f"in {self._monotonic() - started:.1f} s"
         )
 
     # -- brokers --
@@ -1168,12 +1262,25 @@ class Runner:
         if satellite is None:
             return
         satellite.link_connected = True
-        logger.info(f"satellite {name}: broker connected")
+        logger.info(f"satellite {name}: broker {self._broker_address(satellite)} connected")
         if satellite.plan is None:
             satellite.published.clear()
             satellite.needs_reconcile = not self._publish(satellite, satellite.root.bridge_status, PAYLOAD_OFFLINE)
             return
         self._reconcile(satellite, full=True)
+
+    @staticmethod
+    def _broker_address(satellite: _Satellite) -> str:
+        """Render the broker address of a satellite for a log line.
+
+        Args:
+            satellite: The satellite.
+
+        Returns:
+            ``host:port`` plus the TLS flag.
+        """
+        broker = satellite.config.broker
+        return f"{broker.host}:{broker.port} (TLS {'on' if broker.tls else 'off'})"
 
     def _on_broker_disconnected(self, name: str) -> None:
         """Note that a satellite broker is down; the other satellites are not affected.
@@ -1185,7 +1292,7 @@ class Runner:
         if satellite is None:
             return
         satellite.link_connected = False
-        logger.warning(f"satellite {name}: broker connection lost")
+        logger.warning(f"satellite {name}: broker {self._broker_address(satellite)} connection lost")
 
     def _on_satellite_status(self, name: str, payload: bytes, retained: bool) -> None:
         """React to the satellite's birth message by publishing everything again (US-009), debounced.
@@ -1230,10 +1337,23 @@ class Runner:
             return
         root = satellite.root
         if message.topic.startswith(root.discovery_prefix + "/") or message.topic.startswith(root.root + "/state/"):
-            self._cleanup(satellite, message)
+            route = "clean-up"
         elif message.topic.startswith(f"{root.root}/{PRESENCE_SEGMENT}/"):
+            route = "presence"
+        else:
+            route = "command"
+        logger.debug(
+            f"satellite {name}: message on {render_text(message.topic)} ({len(message.payload)} bytes"
+            f"{', retained' if message.retained else ''}) -> {route}"
+        )
+        if route == "clean-up":
+            self._cleanup(satellite, message)
+        elif route == "presence":
             self._on_presence(satellite, message)
         else:
+            logger.trace(
+                f"satellite {name}: command payload on {render_text(message.topic)}: {render_payload(message.payload)}"
+            )
             self._on_command(satellite, message)
 
     def _cleanup(self, satellite: _Satellite, message: BrokerMessage) -> None:
@@ -1357,6 +1477,12 @@ class Runner:
             satellite: The satellite.
             record: The record.
         """
+        metric = {
+            Result.executed: Metric.commands_executed,
+            Result.rejected: Metric.commands_rejected,
+            Result.failed: Metric.commands_failed,
+        }[record.result]
+        self._traffic.add(metric, satellite.config.satellite)
         if record.result is not Result.rejected:
             log_command(record)
             return
@@ -1389,9 +1515,11 @@ class Runner:
             now: Time for the log record.
             satellite: The satellite the command came from.
         """
+        self._traffic.add(Metric.service_calls)
         try:
             self._main.call_service(decision.call)
         except MainLinkError as exc:
+            self._traffic.add(Metric.service_calls_failed)
             logger.warning(f"service {decision.call.domain}.{decision.call.service} failed: {describe_error(exc)}")
             record = log_record(decision, now, Result.failed).model_copy(update={"detail": SERVICE_FAILED_DETAIL})
         else:
@@ -1426,16 +1554,22 @@ class Runner:
             if not self._presence_limiter.allow(key, limit.count, limit.seconds, self._clocks.monotonic()):
                 decision = rejection(decision.tracker_id, PresenceReason.rate_limited)
         if isinstance(decision, PresenceRejection):
+            self._traffic.add(Metric.presence_rejected, name)
             self._log_presence_rejection(satellite, decision)
             return
         if not self._main_connected:
+            self._traffic.add(Metric.presence_failed, name)
             logger.warning(f"satellite {name}: presence {decision.tracker_id} dropped: {MAIN_DOWN_DETAIL}")
             return
+        self._traffic.add(Metric.service_calls)
         try:
             self._main.call_service(decision.call)
         except MainLinkError as exc:
+            self._traffic.add(Metric.service_calls_failed)
+            self._traffic.add(Metric.presence_failed, name)
             logger.warning(f"satellite {name}: presence {decision.tracker_id} failed: {describe_error(exc)}")
             return
+        self._traffic.add(Metric.presence_forwarded, name)
         logger.debug(f"satellite {name}: presence {decision.tracker_id} forwarded")
 
     def _log_presence_rejection(self, satellite: _Satellite, decision: PresenceRejection) -> None:
@@ -1522,5 +1656,7 @@ class Runner:
             if suppressed:
                 self._log_suppressed(satellite, suppressed)
         self._guarded(self._main.close)
+        if self._options.stats_interval_seconds > 0:
+            self._log_stats()
         self._stopped = True
         logger.info("bridge stopped")

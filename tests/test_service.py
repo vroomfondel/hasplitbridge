@@ -16,6 +16,7 @@ from hasplitbridge.cli import app
 from hasplitbridge.grants import SatelliteConfig
 from hasplitbridge.ports import BrokerPort
 from hasplitbridge.service import build_runner
+from hasplitbridge.service import log_startup
 from hasplitbridge.service import run_service
 from hasplitbridge.service import warn_insecure_transport
 from hasplitbridge.settings import BrokerCredentials
@@ -158,3 +159,28 @@ def test_l6_an_http_url_and_disabled_tls_verification_are_warned_about_once(logs
     assert sum("unencrypted" in line for line in logs) == 1
     warn_insecure_transport(HaCredentials(url="https://homeassistant.example.com", token=SecretStr(SECRET_TOKEN)))
     assert len([line for line in logs if "WARNING" in line]) == 2
+
+
+def test_startup_logs_version_options_main_instance_and_satellites_without_credentials(
+    logs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HASPLITBRIDGE_STATS_INTERVAL_SECONDS", "120")
+    config = bridge_config(satellite_config("example", grant("light.example_ceiling"), grant("light.example_other")))
+    ha = HaCredentials(
+        url="https://user:example-password@homeassistant.example.com/ha?x=1", token=SecretStr(SECRET_TOKEN)
+    )
+    log_startup(config, Settings(), ha)
+    text = "".join(logs)
+    assert "satellite(s), log level INFO, stats every 120 s" in text
+    assert "main instance https://homeassistant.example.com/ha, TLS verification on, timeout 10 s" in text
+    assert "satellite example: file " in text
+    assert "topic root sat/example, discovery prefix sat/example/discovery, 2 grant(s), presence off" in text
+    assert "user:" not in text
+    assert "x=1" not in text
+
+
+def test_startup_says_when_statistics_are_off(logs: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HASPLITBRIDGE_STATS_INTERVAL_SECONDS", "0")
+    config = bridge_config(satellite_config("example", grant("light.example_ceiling")))
+    log_startup(config, Settings(), HaCredentials(url="https://ha.example.com", token=SecretStr(SECRET_TOKEN)))
+    assert "stats off" in "".join(logs)

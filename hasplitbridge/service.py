@@ -7,6 +7,7 @@ from types import FrameType
 
 from loguru import logger
 
+from hasplitbridge import __version__
 from hasplitbridge.broker_link import BrokerLink
 from hasplitbridge.grants import BridgeConfig
 from hasplitbridge.grants import SatelliteConfig
@@ -21,6 +22,7 @@ from hasplitbridge.runner import RunnerOptions
 from hasplitbridge.settings import BrokerCredentials
 from hasplitbridge.settings import HaCredentials
 from hasplitbridge.settings import Settings
+from hasplitbridge.settings import display_url
 from hasplitbridge.topics import TopicRoot
 
 HANDLED_SIGNALS: tuple[signal.Signals, ...] = (signal.SIGINT, signal.SIGTERM)
@@ -75,6 +77,35 @@ def warn_insecure_transport(ha: HaCredentials) -> None:
         logger.warning("HASPLITBRIDGE_HA_VERIFY_TLS is false: the certificate of the main instance is not verified")
 
 
+def log_startup(bridge: BridgeConfig, settings: Settings, ha: HaCredentials) -> None:
+    """Log the version, the effective options and, per satellite, its file, topic root and grants.
+
+    Broker addresses are logged by each link when it starts connecting.
+
+    Args:
+        bridge: The validated configuration directory.
+        settings: The service settings.
+        ha: Credentials of the main instance (only URL, TLS flag and timeout are logged).
+    """
+    stats = f"stats every {settings.stats_interval_seconds:g} s" if settings.stats_interval_seconds > 0 else "stats off"
+    logger.info(
+        f"hasplitbridge {__version__} starting: {len(bridge.satellites)} satellite(s), "
+        f"log level {settings.log_level.value}, {stats}"
+    )
+    logger.info(
+        f"main instance {display_url(ha.url)}, TLS verification {'on' if ha.verify_tls else 'OFF'}, "
+        f"timeout {ha.timeout:g} s"
+    )
+    prefix = bridge.global_config.topic_prefix
+    for satellite in bridge.satellites:
+        root = TopicRoot(prefix, satellite.satellite)
+        logger.info(
+            f"satellite {satellite.satellite}: file {satellite.path.name}, topic root {root.root}, "
+            f"discovery prefix {root.discovery_prefix}, {len(satellite.grants)} grant(s), "
+            f"presence {'on' if satellite.presence is not None else 'off'}"
+        )
+
+
 def run_service(
     bridge: BridgeConfig,
     settings: Settings,
@@ -96,9 +127,12 @@ def run_service(
     """
     secrets = [ha.token.get_secret_value(), *(entry.password.get_secret_value() for entry in brokers.values())]
     configure_logging(settings.log_level.value, settings.log_json, secrets)
+    log_startup(bridge, settings, ha)
     warn_insecure_transport(ha)
     options = RunnerOptions(
-        birth_debounce_seconds=settings.birth_debounce_seconds, satellite_queue_budget=settings.satellite_queue_budget
+        birth_debounce_seconds=settings.birth_debounce_seconds,
+        satellite_queue_budget=settings.satellite_queue_budget,
+        stats_interval_seconds=settings.stats_interval_seconds,
     )
     runner = build_runner(bridge, main if main is not None else HaLink(ha), brokers, broker_link, options)
 
@@ -114,7 +148,6 @@ def run_service(
 
     previous = {sig: signal.signal(sig, on_signal) for sig in HANDLED_SIGNALS}
     try:
-        logger.info(f"hasplitbridge starting: {len(bridge.satellites)} satellite(s)")
         runner.start()
         runner.wait_for_stop()
         logger.info("stop requested, shutting down")

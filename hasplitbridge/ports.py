@@ -52,6 +52,10 @@ def accept_all_entities(entity_id: str) -> bool:
     return True
 
 
+def ignore_event() -> None:
+    """Default for :attr:`MainLinkHandlers.on_state_event`: do nothing."""
+
+
 @dataclass(frozen=True)
 class MainLinkHandlers:
     """Callbacks the main-instance adapter calls on its reader thread.
@@ -62,12 +66,14 @@ class MainLinkHandlers:
         on_disconnected: The connection ended unexpectedly; the argument is a redacted reason.
         wants_entity: Whether an entity id is of interest (granted); the adapter skips validating and reporting
             the state of every other entity and never logs its id (FR-1).
+        on_state_event: A ``state_changed`` event arrived, of ANY entity, before filtering (traffic statistics).
     """
 
     on_state_changed: Callable[[StateChange], None]
     on_registry_changed: Callable[[], None]
     on_disconnected: Callable[[str], None]
     wants_entity: Callable[[str], bool] = accept_all_entities
+    on_state_event: Callable[[], None] = ignore_event
 
 
 class MainInstancePort(Protocol):

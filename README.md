@@ -234,6 +234,7 @@ Credentials (the Home Assistant token, MQTT passwords) are read only from enviro
 | `HASPLITBRIDGE_LOG_JSON`                    | no                         | `false` | Write JSON lines instead of text; command fields become structured extras.          |
 | `HASPLITBRIDGE_BIRTH_DEBOUNCE_SECONDS`      | no                         | `30`    | Minimum seconds between two full reconciliations after a satellite's birth message. |
 | `HASPLITBRIDGE_SATELLITE_QUEUE_BUDGET`      | no                         | `1000`  | Messages of one satellite waiting for the worker; newer ones beyond it are dropped. |
+| `HASPLITBRIDGE_STATS_INTERVAL_SECONDS`      | no                         | `300`   | Seconds between two statistics lines of the traffic counters; `0` turns them off.   |
 
 Every value is looked up in this order: the variable itself, the file named by the variable with the suffix `_FILE`, a file named exactly like the variable inside `HASPLITBRIDGE_SECRETS_DIR` (the way container platforms mount secrets: one file per variable). Surrounding whitespace in a file is stripped. An unreadable or empty file counts as missing.
 
@@ -268,6 +269,14 @@ $ docker run --rm -v ./grants:/config:ro -v ./secrets:/run/secrets:ro \
 ### run
 
 `run` connects to the main instance and to each satellite's broker and blocks until SIGINT or SIGTERM; on a signal it publishes `offline` on every `<root>/bridge/status` topic, closes all connections and exits. The bridge reports `online` per satellite only while the main instance is connected. If the main instance is lost it publishes `offline` everywhere and reconnects with a growing wait (1 s doubling up to 60 s, with jitter), then reconciles every satellite completely. A broker that is down affects only its own satellite. Commands arriving while the main instance is unreachable are logged as `failed` and dropped, never queued; retained command messages are never executed. Each command produces one log line such as `command time=... satellite=example grant=light_example_ceiling action=turn_on value=... result=executed reason=null detail=null`.
+
+What the log shows per level:
+
+- `INFO`: at start the version, the options, the main-instance URL (without user, password and query) and per satellite its file, topic root and number of grants; every connection attempt with its address (main instance, and each broker with host, port, TLS, user and client id); a summary of each read of the main instance (Home Assistant version, number of states and registry entries, duration); the subscribed topic filters; the size of each plan; the counts of each reconciliation; executed commands. Every `HASPLITBRIDGE_STATS_INTERVAL_SECONDS` (and once at shutdown) one statistics line for the main instance (state events read, all and granted, registry events; service calls and registry reloads written) and one per satellite (messages read and dropped; messages published, unconfirmed and skipped as unchanged; commands and presence messages by outcome).
+- `DEBUG`: each state change of a granted entity (old and new state), each publish (topic, size) and deletion, each received message (topic, size, where it is routed), registry changes and reloads.
+- `TRACE`: the payloads of publishes and of commands. Presence payloads (coordinates) are never logged.
+
+State events of entities that are not granted are counted but never logged. The reason for a lost broker connection is logged by the MQTT library in the line before the bridge's own.
 
 #### Areas and devices
 

@@ -9,6 +9,7 @@ from hasplitbridge.settings import LogLevel
 from hasplitbridge.settings import Settings
 from hasplitbridge.settings import SettingsError
 from hasplitbridge.settings import broker_variable
+from hasplitbridge.settings import display_url
 from tests.conftest import SECRET_PASSWORD
 from tests.conftest import SECRET_TOKEN
 
@@ -168,3 +169,20 @@ def test_io_options_have_defaults_and_are_validated(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("HASPLITBRIDGE_SATELLITE_QUEUE_BUDGET", "0")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_the_statistics_interval_defaults_to_five_minutes_and_is_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().stats_interval_seconds == 300.0
+    monkeypatch.setenv("HASPLITBRIDGE_STATS_INTERVAL_SECONDS", "30")
+    assert Settings().stats_interval_seconds == 30.0
+    monkeypatch.setenv("HASPLITBRIDGE_STATS_INTERVAL_SECONDS", "0")
+    assert Settings().stats_interval_seconds == 0.0
+    monkeypatch.setenv("HASPLITBRIDGE_STATS_INTERVAL_SECONDS", "-1")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_display_url_drops_credentials_query_and_fragment() -> None:
+    assert display_url("https://user:pw@ha.example.com:8443/base?token=x#y") == "https://ha.example.com:8443/base"
+    assert display_url("http://[::1]:8123") == "http://[::1]:8123"
+    assert display_url("http://ha.example.com:99999") == "<invalid URL>"

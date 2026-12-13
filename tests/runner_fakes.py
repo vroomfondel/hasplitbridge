@@ -260,6 +260,9 @@ class FakeMain:
         """
         assert self.handlers is not None
         identifier = entity_id if entity_id is not None else (new_state.entity_id if new_state is not None else "")
+        self.handlers.on_state_event()
+        if not self.handlers.wants_entity(identifier):
+            return
         self.handlers.on_state_changed(StateChange(entity_id=identifier, new_state=new_state, malformed=malformed))
 
     def emit_registry_change(self) -> None:

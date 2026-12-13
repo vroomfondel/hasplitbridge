@@ -147,6 +147,26 @@ def _is_http_url(url: str) -> bool:
         return False
 
 
+def display_url(url: str) -> str:
+    """Render a URL for a log line without user name, password, query and fragment.
+
+    Args:
+        url: The URL.
+
+    Returns:
+        ``scheme://host[:port]/path``, or ``<invalid URL>`` if it cannot be parsed.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port is not None else ""
+    except ValueError:
+        return "<invalid URL>"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}{port}{parts.path}"
+
+
 class Settings(BaseSettings):
     """Typed options of the service; secrets are resolved by :meth:`ha_credentials` and :meth:`broker_credentials`.
 
@@ -163,6 +183,7 @@ class Settings(BaseSettings):
             the same satellite; bursts are coalesced into one trailing reconciliation.
         satellite_queue_budget: Maximum messages of ONE satellite waiting for the worker; further ones are dropped
             (newest first) so a flooding satellite cannot starve the others or the main instance.
+        stats_interval_seconds: Seconds between two statistics lines of the traffic counters; 0 turns them off.
     """
 
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore", frozen=True)
@@ -177,6 +198,7 @@ class Settings(BaseSettings):
     log_json: bool = False
     birth_debounce_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 30.0
     satellite_queue_budget: Annotated[int, Field(ge=1)] = 1000
+    stats_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 300.0
 
     def _lookup(self, name: str, environ: Mapping[str, str]) -> str | None:
         """Resolve one value by the fixed precedence (variable, ``_FILE`` variable, secrets-dir file).
