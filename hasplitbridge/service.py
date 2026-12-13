@@ -133,6 +133,7 @@ def run_service(
         birth_debounce_seconds=settings.birth_debounce_seconds,
         satellite_queue_budget=settings.satellite_queue_budget,
         stats_interval_seconds=settings.stats_interval_seconds,
+        cleanup_window_seconds=settings.cleanup_window_seconds,
     )
     runner = build_runner(bridge, main if main is not None else HaLink(ha), brokers, broker_link, options)
 

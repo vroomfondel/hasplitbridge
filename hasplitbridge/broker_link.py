@@ -72,6 +72,22 @@ class MqttWrapper(Protocol):
         """
         ...
 
+    def unsubscribe(self, topic: str) -> None:
+        """Unsubscribe now and forget the filter.
+
+        Args:
+            topic: The filter.
+        """
+        ...
+
+    def remove_raw_message_callback(self, sub: str) -> None:
+        """Remove the callback of a filter.
+
+        Args:
+            sub: The filter.
+        """
+        ...
+
     def add_raw_message_callback(self, sub: str, callback: Callable[[MWRawMessage], None]) -> None:
         """Register a callback for a filter.
 
@@ -234,6 +250,15 @@ class BrokerLink:
         """
         self._wrapper.add_raw_message_callback(topic_filter, self._deliver)
         self._wrapper.subscribe(topic_filter, SUBSCRIBE_QOS)
+
+    def unsubscribe(self, topic_filter: str) -> None:
+        """Unsubscribe a filter and stop routing its messages; it is not subscribed again on reconnect.
+
+        Args:
+            topic_filter: The topic filter.
+        """
+        self._wrapper.unsubscribe(topic_filter)
+        self._wrapper.remove_raw_message_callback(topic_filter)
 
     def start(self) -> None:
         """Start connecting in the background; an unreachable broker is retried with the library's back-off."""

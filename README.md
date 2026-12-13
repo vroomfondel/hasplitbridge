@@ -235,6 +235,7 @@ Credentials (the Home Assistant token, MQTT passwords) are read only from enviro
 | `HASPLITBRIDGE_BIRTH_DEBOUNCE_SECONDS`      | no                         | `30`    | Minimum seconds between two full reconciliations after a satellite's birth message. |
 | `HASPLITBRIDGE_SATELLITE_QUEUE_BUDGET`      | no                         | `1000`  | Messages of one satellite waiting for the worker; newer ones beyond it are dropped. |
 | `HASPLITBRIDGE_STATS_INTERVAL_SECONDS`      | no                         | `300`   | Seconds between two statistics lines of the traffic counters; `0` turns them off.   |
+| `HASPLITBRIDGE_CLEANUP_WINDOW_SECONDS`      | no                         | `30`    | Seconds the discovery and state topics stay subscribed after each broker connect.   |
 
 Every value is looked up in this order: the variable itself, the file named by the variable with the suffix `_FILE`, a file named exactly like the variable inside `HASPLITBRIDGE_SECRETS_DIR` (the way container platforms mount secrets: one file per variable). Surrounding whitespace in a file is stripped. An unreadable or empty file counts as missing.
 
@@ -268,7 +269,7 @@ $ docker run --rm -v ./grants:/config:ro -v ./secrets:/run/secrets:ro \
 
 ### run
 
-`run` connects to the main instance and to each satellite's broker and blocks until SIGINT or SIGTERM; on a signal it publishes `offline` on every `<root>/bridge/status` topic, closes all connections and exits. The bridge reports `online` per satellite only while the main instance is connected. If the main instance is lost it publishes `offline` everywhere and reconnects with a growing wait (1 s doubling up to 60 s, with jitter), then reconciles every satellite completely. A broker that is down affects only its own satellite. Commands arriving while the main instance is unreachable are logged as `failed` and dropped, never queued; retained command messages are never executed. Each command produces one log line such as `command time=... satellite=example grant=light_example_ceiling action=turn_on value=... result=executed reason=null detail=null`.
+`run` connects to the main instance and to each satellite's broker and blocks until SIGINT or SIGTERM; on a signal it publishes `offline` on every `<root>/bridge/status` topic, closes all connections and exits. The bridge reports `online` per satellite only while the main instance is connected. If the main instance is lost it publishes `offline` everywhere and reconnects with a growing wait (1 s doubling up to 60 s, with jitter), then reconciles every satellite completely. A broker that is down affects only its own satellite. After each broker connect the bridge subscribes its own discovery and state topics for `HASPLITBRIDGE_CLEANUP_WINDOW_SECONDS` to delete retained leftovers of revoked grants, then unsubscribes them, so it does not receive the echo of every own publish. A state change rebuilds the discovery configs of a grant only if the entity's attributes or availability changed. Commands arriving while the main instance is unreachable are logged as `failed` and dropped, never queued; retained command messages are never executed. Each command produces one log line such as `command time=... satellite=example grant=light_example_ceiling action=turn_on value=... result=executed reason=null detail=null`.
 
 What the log shows per level:
 

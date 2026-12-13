@@ -180,6 +180,9 @@ class RunnerOptions:
         shutdown_budget_seconds: Time within which every satellite gets its ``offline`` attempts at shutdown.
         offline_attempts: Publish attempts of ``offline`` per satellite at shutdown.
         stats_interval_seconds: Seconds between two statistics lines of the traffic counters; 0 turns them off.
+        cleanup_window_seconds: How long the discovery and state filters stay subscribed after each broker connect,
+            to receive and clean up retained leftovers; afterwards they are unsubscribed so the bridge does not
+            receive the echo of every own publish.
     """
 
     birth_debounce_seconds: float = 30.0
@@ -190,6 +193,7 @@ class RunnerOptions:
     shutdown_budget_seconds: float = 20.0
     offline_attempts: int = 3
     stats_interval_seconds: float = 300.0
+    cleanup_window_seconds: float = 30.0
 
 
 class _TimerScheduler:
@@ -227,6 +231,24 @@ class _TimerScheduler:
             timer.cancel()
 
 
+type DiscoveryInput = tuple[str, Mapping[str, object], bool] | None
+"""What discovery depends on of a snapshot: entity id, attributes and availability (never the state value)."""
+
+
+def discovery_input(snapshot: EntitySnapshot | None) -> DiscoveryInput:
+    """Reduce a snapshot to what the discovery builders read.
+
+    Args:
+        snapshot: The snapshot discovery is built from, None if absent.
+
+    Returns:
+        The input; two snapshots with equal inputs produce the same discovery messages.
+    """
+    if snapshot is None:
+        return None
+    return (snapshot.entity_id, snapshot.attributes, is_available(snapshot))
+
+
 @dataclass
 class _Satellite:
     """Mutable state of one satellite; touched only by the worker thread.
@@ -249,6 +271,10 @@ class _Satellite:
         sent: Publishes confirmed by the broker since start.
         unchanged: Publishes skipped since start because the cache already held the payload.
         unconfirmed: Publishes the broker did not confirm since start.
+        cleanup_open: Whether the discovery and state filters are subscribed (the clean-up window).
+        cleanup_timers: Pending :class:`RetryDue` timers of the clean-up window; it closes when the last one fires.
+        discovery_inputs: Per grant id the plan and discovery input of the last discovery messages that were
+            confirmed; a state change with the same input skips building them again.
     """
 
     config: SatelliteConfig
@@ -268,6 +294,9 @@ class _Satellite:
     sent: int = 0
     unchanged: int = 0
     unconfirmed: int = 0
+    cleanup_open: bool = False
+    cleanup_timers: int = 0
+    discovery_inputs: dict[str, tuple[GrantPlan, DiscoveryInput]] = field(default_factory=dict)
 
 
 class Runner:
@@ -784,6 +813,10 @@ class Runner:
             satellite.retry_scheduled = False
             if satellite.needs_reconcile and satellite.link_connected:
                 self._retry_reconcile(satellite)
+        elif kind is RetryKind.cleanup:
+            satellite.cleanup_timers = max(0, satellite.cleanup_timers - 1)
+            if satellite.cleanup_timers == 0:
+                self._close_cleanup(satellite)
         else:
             satellite.birth_deferred = False
             satellite.last_birth = self._monotonic()
@@ -1082,6 +1115,7 @@ class Runner:
         new_plan = self._build_plan(satellite)
         old_plan = satellite.plan
         satellite.plan = new_plan
+        satellite.discovery_inputs.clear()
         if new_plan is None:
             if old_plan is not None:
                 logger.error(f"satellite {satellite.config.satellite}: offline and commands rejected, no valid plan")
@@ -1124,13 +1158,60 @@ class Runner:
         if satellite.subscribed or satellite.plan is None:
             return
         root = satellite.root
-        filters = [root.filter_commands, root.filter_satellite_status, root.filter_discovery, root.filter_state]
+        filters = [root.filter_commands, root.filter_satellite_status]
         if satellite.config.presence is not None:
             filters.append(root.filter_presence)
         for topic_filter in filters:
             satellite.link.subscribe(topic_filter)
         satellite.subscribed = True
         logger.info(f"satellite {satellite.config.satellite}: subscribed to {', '.join(filters)}")
+        self._open_cleanup(satellite)
+
+    @staticmethod
+    def _cleanup_filters(satellite: _Satellite) -> tuple[str, str]:
+        """Return the filters that deliver retained leftovers (and, while subscribed, the echo of own publishes).
+
+        Args:
+            satellite: The satellite.
+
+        Returns:
+            The discovery and the state filter.
+        """
+        return satellite.root.filter_discovery, satellite.root.filter_state
+
+    def _open_cleanup(self, satellite: _Satellite) -> None:
+        """Subscribe the clean-up filters (if not yet) and (re)start the window that unsubscribes them again.
+
+        Args:
+            satellite: The satellite.
+        """
+        window = self._options.cleanup_window_seconds
+        if not satellite.cleanup_open:
+            filters = self._cleanup_filters(satellite)
+            for topic_filter in filters:
+                satellite.link.subscribe(topic_filter)
+            satellite.cleanup_open = True
+            logger.info(
+                f"satellite {satellite.config.satellite}: clean-up window open for {window:g} s ({', '.join(filters)})"
+            )
+        satellite.cleanup_timers += 1
+        self._schedule(window, RetryDue(RetryKind.cleanup, satellite.config.satellite))
+
+    def _close_cleanup(self, satellite: _Satellite) -> None:
+        """Unsubscribe the clean-up filters; the next broker connect opens the window again.
+
+        Args:
+            satellite: The satellite.
+        """
+        if not satellite.cleanup_open:
+            return
+        filters = self._cleanup_filters(satellite)
+        for topic_filter in filters:
+            satellite.link.unsubscribe(topic_filter)
+        satellite.cleanup_open = False
+        logger.info(
+            f"satellite {satellite.config.satellite}: clean-up window closed, unsubscribed {', '.join(filters)}"
+        )
 
     # -- publishing --
 
@@ -1182,11 +1263,18 @@ class Runner:
         entity_id = grant_plan.main_entity_id
         current = None if entity_id is None else self._snapshots.get(entity_id)
         discovery = current if entity_id is None else self._last_available.get(entity_id, current)
-        messages = (*grant_discovery_messages(grant_plan, discovery), *grant_state_messages(grant_plan, current))
-        for message in messages:
+        grant_id = grant_plan.grant_id
+        key = discovery_input(discovery)
+        cached = satellite.discovery_inputs.pop(grant_id, None)
+        unchanged = not force and cached is not None and cached[0] is grant_plan and cached[1] == key
+        discovery_messages = () if unchanged else grant_discovery_messages(grant_plan, discovery)
+        confirmed = True
+        for message in (*discovery_messages, *grant_state_messages(grant_plan, current)):
             if force:
                 satellite.published.pop(message.topic, None)
-            self._publish(satellite, message.topic, message.payload)
+            confirmed = self._publish(satellite, message.topic, message.payload) and confirmed
+        if confirmed:
+            satellite.discovery_inputs[grant_id] = (grant_plan, key)
 
     def _publish_entity(self, satellite: _Satellite, entity_id: str) -> None:
         """Publish the discovery configs and states of all grants on one entity of one satellite.
@@ -1217,6 +1305,7 @@ class Runner:
         plan = satellite.plan
         if plan is None or not satellite.link_connected:
             return
+        satellite.discovery_inputs.clear()
         if full:
             satellite.published.clear()
         started = self._monotonic()
@@ -1268,6 +1357,8 @@ class Runner:
             satellite.needs_reconcile = not self._publish(satellite, satellite.root.bridge_status, PAYLOAD_OFFLINE)
             return
         self._reconcile(satellite, full=True)
+        if satellite.subscribed:
+            self._open_cleanup(satellite)
 
     @staticmethod
     def _broker_address(satellite: _Satellite) -> str:

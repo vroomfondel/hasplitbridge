@@ -106,6 +106,7 @@ class RetryKind(StrEnum):
     registries = "registries"
     reconcile = "reconcile"
     birth = "birth"
+    cleanup = "cleanup"
 
 
 @dataclass(frozen=True)

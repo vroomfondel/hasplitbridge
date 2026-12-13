@@ -137,14 +137,14 @@ def test_h2a_a_birth_burst_causes_one_immediate_and_one_deferred_reconcile() -> 
         broker.inject(f"{ROOT}/status", "online")
     harness.pump()
     assert [topic for topic, _ in broker.publishes].count(LIGHT_CONFIG) == 1
-    assert harness.scheduled == [(30.0, RetryDue(RetryKind.birth, "example"))]
+    assert harness.timers() == [(30.0, RetryDue(RetryKind.birth, "example"))]
     harness.clock[0] = 31.0
     harness.fire()
     assert [topic for topic, _ in broker.publishes].count(LIGHT_CONFIG) == 2
     broker.inject(f"{ROOT}/status", "online")
     harness.pump()
     assert [topic for topic, _ in broker.publishes].count(LIGHT_CONFIG) == 2
-    assert len(harness.scheduled) == 1
+    assert len(harness.timers()) == 1
 
 
 def test_h2a_the_first_birth_after_the_interval_is_served_immediately() -> None:
@@ -157,7 +157,7 @@ def test_h2a_the_first_birth_after_the_interval_is_served_immediately() -> None:
     broker.inject(f"{ROOT}/status", "online")
     harness.pump()
     assert LIGHT_CONFIG in [topic for topic, _ in broker.publishes]
-    assert harness.scheduled == []
+    assert harness.timers() == []
 
 
 def test_h2b_non_retained_discovery_and_state_messages_are_never_enqueued() -> None:
@@ -285,6 +285,7 @@ def relay_harness(registries: Registries | None = None, label: str | None = LABE
     config = bridge_config(satellite_config("example", grant(RELAY)), global_config=GlobalConfig(guarded_label=label))
     harness = make_harness(config, instance_data(state(RELAY, "off"), registries=registries))
     harness.boot()
+    harness.end_cleanup()
     return harness
 
 
@@ -295,16 +296,16 @@ def test_m1_a_failed_reload_rejects_every_command_and_is_retried_with_backoff(lo
     harness.main.registries = label_registries(RELAY, LABEL)
     harness.main.emit_registry_change()
     harness.pump()
-    assert harness.scheduled == [(1.0, RetryDue(RetryKind.registries))]
+    assert harness.timers() == [(1.0, RetryDue(RetryKind.registries))]
     broker.inject(RELAY_CMD, "ON")
     harness.pump()
     assert harness.main.calls == []
     assert any("reason=action_not_allowed" in line and "could not be refreshed" in line for line in logs)
     assert harness.fire() == 1
-    assert harness.scheduled == [(2.0, RetryDue(RetryKind.registries))]
+    assert harness.timers() == [(2.0, RetryDue(RetryKind.registries))]
     harness.main.registry_error = None
     harness.fire()
-    assert harness.scheduled == []
+    assert harness.timers() == []
     assert BINARY_CONFIG in broker.retained
     broker.inject(RELAY_CMD, "ON")
     harness.pump()
@@ -391,11 +392,11 @@ def test_m4a_an_incomplete_reconcile_is_retried_by_a_timer() -> None:
     broker.connect()
     harness.pump()
     assert STATUS not in broker.retained or broker.retained[STATUS] == "offline"
-    assert harness.scheduled == [(1.0, RetryDue(RetryKind.reconcile, "example"))]
+    assert harness.timers() == [(1.0, RetryDue(RetryKind.reconcile, "example"))]
     harness.fire()
     assert broker.retained[STATUS] == "online"
     assert LIGHT_CONFIG in broker.retained
-    assert harness.scheduled == []
+    assert harness.timers() == []
 
 
 def test_m4b_an_unconfirmed_offline_on_connection_loss_is_retried() -> None:
@@ -406,7 +407,7 @@ def test_m4b_an_unconfirmed_offline_on_connection_loss_is_retried() -> None:
     harness.main.drop()
     harness.pump()
     assert broker.retained[STATUS] == "online"
-    assert harness.scheduled == [(1.0, RetryDue(RetryKind.reconcile, "example"))]
+    assert harness.timers() == [(1.0, RetryDue(RetryKind.reconcile, "example"))]
     harness.fire()
     assert broker.retained[STATUS] == "offline"
 

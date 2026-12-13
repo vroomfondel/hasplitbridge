@@ -11,6 +11,8 @@ from pathlib import Path
 from hasplitbridge.backoff import BackoffPolicy
 from hasplitbridge.commands import ServiceCall
 from hasplitbridge.events import Event
+from hasplitbridge.events import RetryDue
+from hasplitbridge.events import RetryKind
 from hasplitbridge.grants import BridgeConfig
 from hasplitbridge.grants import Broker
 from hasplitbridge.grants import GlobalConfig
@@ -298,6 +300,7 @@ class FakeBroker:
         fail_start: Whether :meth:`start` raises.
         journal: Optional list shared between brokers that receives ``publish``/``stop`` entries in global order.
         publish_attempts: Every call of :meth:`publish_retained`, confirmed or not.
+        unsubscriptions: Every unsubscribed filter in order.
     """
 
     root: TopicRoot
@@ -316,6 +319,7 @@ class FakeBroker:
     fail_start: bool = False
     journal: list[str] | None = None
     publish_attempts: int = 0
+    unsubscriptions: list[str] = field(default_factory=list)
 
     def set_handlers(self, handlers: BrokerHandlers) -> None:
         """Store the handlers.
@@ -332,6 +336,15 @@ class FakeBroker:
             topic_filter: The filter.
         """
         self.subscriptions.append(topic_filter)
+
+    def unsubscribe(self, topic_filter: str) -> None:
+        """Forget a subscription.
+
+        Args:
+            topic_filter: The filter.
+        """
+        self.subscriptions = [item for item in self.subscriptions if item != topic_filter]
+        self.unsubscriptions.append(topic_filter)
 
     def start(self) -> None:
         """Mark as started.
@@ -465,6 +478,30 @@ class Harness:
             The number of timers that were fired.
         """
         due, self.scheduled[:] = list(self.scheduled), []
+        for _, event in due:
+            self.runner.submit(event)
+        self.pump()
+        return len(due)
+
+    def timers(self) -> list[tuple[float, Event]]:
+        """Return the pending timers except those of the clean-up window.
+
+        Returns:
+            The timers ``(delay, event)``.
+        """
+        return [
+            item for item in self.scheduled if not (isinstance(item[1], RetryDue) and item[1].kind is RetryKind.cleanup)
+        ]
+
+    def end_cleanup(self) -> int:
+        """Fire only the timers of the clean-up window and process them.
+
+        Returns:
+            The number of timers that were fired.
+        """
+        others = self.timers()
+        due = [item for item in self.scheduled if item not in others]
+        self.scheduled[:] = others
         for _, event in due:
             self.runner.submit(event)
         self.pump()

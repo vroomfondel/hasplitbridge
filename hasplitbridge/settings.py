@@ -184,6 +184,8 @@ class Settings(BaseSettings):
         satellite_queue_budget: Maximum messages of ONE satellite waiting for the worker; further ones are dropped
             (newest first) so a flooding satellite cannot starve the others or the main instance.
         stats_interval_seconds: Seconds between two statistics lines of the traffic counters; 0 turns them off.
+        cleanup_window_seconds: Seconds the discovery and state topics stay subscribed after each broker connect to
+            clean up retained leftovers.
     """
 
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore", frozen=True)
@@ -199,6 +201,7 @@ class Settings(BaseSettings):
     birth_debounce_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 30.0
     satellite_queue_budget: Annotated[int, Field(ge=1)] = 1000
     stats_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 300.0
+    cleanup_window_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 30.0
 
     def _lookup(self, name: str, environ: Mapping[str, str]) -> str | None:
         """Resolve one value by the fixed precedence (variable, ``_FILE`` variable, secrets-dir file).

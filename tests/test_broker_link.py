@@ -67,6 +67,12 @@ class FakeWrapper:
     def add_raw_message_callback(self, sub: str, callback: Callable[[MWRawMessage], None]) -> None:
         self.callbacks[sub] = callback
 
+    def unsubscribe(self, topic: str) -> None:
+        self.subscriptions = [item for item in self.subscriptions if item[0] != topic]
+
+    def remove_raw_message_callback(self, sub: str) -> None:
+        self.callbacks.pop(sub, None)
+
     def publish_raw(
         self, topic: str, payload: str | bytes | None, qos: int = 0, retain: bool = False, timeout: float | None = None
     ) -> bool:
@@ -220,3 +226,11 @@ def test_start_logs_the_address_tls_user_and_client_id(logs: list[str]) -> None:
         "satellite example: connecting to broker broker.example.com:8883 (TLS on, system CA store), user bridge, "
         "client id hasplitbridge-example"
     ) in text
+
+
+def test_unsubscribe_forgets_the_filter_and_its_callback() -> None:
+    link, wrapper = make_link()
+    link.subscribe("sat/example/state/#")
+    link.unsubscribe("sat/example/state/#")
+    assert wrapper.subscriptions == []
+    assert "sat/example/state/#" not in wrapper.callbacks

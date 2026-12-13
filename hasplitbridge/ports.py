@@ -199,6 +199,14 @@ class BrokerPort(Protocol):
         """
         ...
 
+    def unsubscribe(self, topic_filter: str) -> None:
+        """Unsubscribe now and forget the filter, so it is not subscribed again on reconnect.
+
+        Args:
+            topic_filter: The topic filter given to :meth:`subscribe`.
+        """
+        ...
+
     def start(self) -> None:
         """Start connecting in the background; never raises for an unreachable broker."""
         ...

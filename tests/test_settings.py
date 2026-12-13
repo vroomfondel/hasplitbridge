@@ -186,3 +186,12 @@ def test_display_url_drops_credentials_query_and_fragment() -> None:
     assert display_url("https://user:pw@ha.example.com:8443/base?token=x#y") == "https://ha.example.com:8443/base"
     assert display_url("http://[::1]:8123") == "http://[::1]:8123"
     assert display_url("http://ha.example.com:99999") == "<invalid URL>"
+
+
+def test_the_cleanup_window_defaults_to_thirty_seconds_and_must_be_positive(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().cleanup_window_seconds == 30.0
+    monkeypatch.setenv("HASPLITBRIDGE_CLEANUP_WINDOW_SECONDS", "5")
+    assert Settings().cleanup_window_seconds == 5.0
+    monkeypatch.setenv("HASPLITBRIDGE_CLEANUP_WINDOW_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings()
