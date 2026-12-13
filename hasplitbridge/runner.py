@@ -16,7 +16,9 @@ started at start-up so the bridge can publish ``offline`` (and the last will exi
 a plan cannot be built; the subscriptions, the reconciliation and the clean-up start once the first read succeeded.
 
 Satellite traffic cannot wedge the worker or the queue: the broker callback drops what is never needed (non-retained
-discovery/state echoes), truncates oversized payloads to one byte more than the command layer's cap (they are rejected
+discovery/state echoes), collects retained discovery/state topics (the clean-up candidates, a burst of thousands when
+a filter is subscribed) in a deduplicated, bounded set per satellite that is signalled with ONE queued event,
+truncates oversized payloads to one byte more than the command layer's cap (they are rejected
 as before) and enqueues without blocking within a per-satellite budget; beyond it the NEWEST message is dropped and
 counted, with a rate-limited warning. Main-instance and control events have their own reserved capacity.
 
@@ -59,6 +61,7 @@ from hasplitbridge.commands import render_payload
 from hasplitbridge.commands import render_text
 from hasplitbridge.events import BrokerConnected
 from hasplitbridge.events import BrokerDisconnected
+from hasplitbridge.events import CleanupCandidates
 from hasplitbridge.events import Event
 from hasplitbridge.events import HaConnected
 from hasplitbridge.events import HaDisconnected
@@ -183,6 +186,8 @@ class RunnerOptions:
         cleanup_window_seconds: How long the discovery and state filters stay subscribed after each broker connect,
             to receive and clean up retained leftovers; afterwards they are unsubscribed so the bridge does not
             receive the echo of every own publish.
+        cleanup_candidate_budget: Maximum retained topics of ONE satellite waiting to be checked for clean-up;
+            further ones are dropped and counted.
     """
 
     birth_debounce_seconds: float = 30.0
@@ -194,6 +199,7 @@ class RunnerOptions:
     offline_attempts: int = 3
     stats_interval_seconds: float = 300.0
     cleanup_window_seconds: float = 30.0
+    cleanup_candidate_budget: int = 50_000
 
 
 class _TimerScheduler:
@@ -352,6 +358,8 @@ class Runner:
         self._pending_lock = threading.Lock()
         self._pending: dict[str, int] = {sat.satellite: 0 for sat in config.satellites}
         self._dropped: dict[str, int] = {sat.satellite: 0 for sat in config.satellites}
+        self._candidates: dict[str, set[str]] = {sat.satellite: set() for sat in config.satellites}
+        self._candidates_signalled: set[str] = set()
         self._drop_budgets: dict[str, LogBudget] = {
             sat.satellite: LogBudget(
                 1, 1.0 / max(self._options.drop_log_interval_seconds, 1e-9), self._clocks.monotonic
@@ -455,6 +463,43 @@ class Runner:
                 f"queue budget of {self._options.satellite_queue_budget}"
             )
 
+    def _add_candidate(self, satellite: str, topic: str) -> None:
+        """Collect a retained topic for the clean-up check; signal the worker once per batch, never block long.
+
+        Args:
+            satellite: Satellite name.
+            topic: A retained discovery or state topic (length already checked).
+        """
+        with self._pending_lock:
+            pending = self._candidates[satellite]
+            if topic in pending:
+                return
+            full = len(pending) >= self._options.cleanup_candidate_budget
+            signal = False
+            if not full:
+                pending.add(topic)
+                signal = satellite not in self._candidates_signalled
+                if signal:
+                    self._candidates_signalled.add(satellite)
+        if full:
+            self._note_drop(satellite)
+        elif signal:
+            self.submit(CleanupCandidates(satellite))
+
+    def _take_candidates(self, satellite: str) -> set[str]:
+        """Take the collected clean-up candidates of a satellite; the next one signals the worker again.
+
+        Args:
+            satellite: Satellite name.
+
+        Returns:
+            The topics.
+        """
+        with self._pending_lock:
+            topics, self._candidates[satellite] = self._candidates[satellite], set()
+            self._candidates_signalled.discard(satellite)
+        return topics
+
     def dropped_messages(self, satellite: str) -> int:
         """Count the messages of a satellite that were dropped before the worker (budget or size).
 
@@ -515,8 +560,7 @@ class Runner:
             elif topic.startswith(retained_only):
                 # Only a retained, non-empty message can be a leftover to clean up; echoes are dropped here.
                 if message.retained and message.payload and len(topic) <= MAX_TOPIC_LENGTH:
-                    kept = BrokerMessage(topic=topic, payload=message.payload[:1], retained=True)
-                    self._enqueue_satellite(satellite, MqttMessageReceived(satellite, kept))
+                    self._add_candidate(satellite, topic)
             else:
                 # One byte over the cap is enough for the command layer to reject it exactly as before.
                 kept = BrokerMessage(
@@ -743,6 +787,8 @@ class Runner:
                 self._on_broker_disconnected(name)
             case MqttMessageReceived(satellite=name, message=message):
                 self._on_message(name, message)
+            case CleanupCandidates(satellite=name):
+                self._on_cleanup_candidates(name)
             case SatelliteStatus(satellite=name, payload=payload, retained=retained):
                 self._on_satellite_status(name, payload, retained)
             case RetryDue(kind=kind, satellite=name):
@@ -1417,7 +1463,7 @@ class Runner:
             logger.debug(f"satellite {name}: birth message coalesced")
 
     def _on_message(self, name: str, message: BrokerMessage) -> None:
-        """Route a broker message: clean-up of retained leftovers, or a command.
+        """Route a broker message: presence or command (retained discovery/state topics arrive as candidates).
 
         Args:
             name: Satellite name whose link delivered the message.
@@ -1426,20 +1472,12 @@ class Runner:
         satellite = self._satellites.get(name)
         if satellite is None:
             return
-        root = satellite.root
-        if message.topic.startswith(root.discovery_prefix + "/") or message.topic.startswith(root.root + "/state/"):
-            route = "clean-up"
-        elif message.topic.startswith(f"{root.root}/{PRESENCE_SEGMENT}/"):
-            route = "presence"
-        else:
-            route = "command"
+        route = "presence" if message.topic.startswith(f"{satellite.root.root}/{PRESENCE_SEGMENT}/") else "command"
         logger.debug(
             f"satellite {name}: message on {render_text(message.topic)} ({len(message.payload)} bytes"
             f"{', retained' if message.retained else ''}) -> {route}"
         )
-        if route == "clean-up":
-            self._cleanup(satellite, message)
-        elif route == "presence":
+        if route == "presence":
             self._on_presence(satellite, message)
         else:
             logger.trace(
@@ -1447,22 +1485,36 @@ class Runner:
             )
             self._on_command(satellite, message)
 
-    def _cleanup(self, satellite: _Satellite, message: BrokerMessage) -> None:
+    def _on_cleanup_candidates(self, name: str) -> None:
+        """Check every collected retained topic of a satellite against its plan.
+
+        Args:
+            name: Satellite name.
+        """
+        topics = self._take_candidates(name)
+        satellite = self._satellites.get(name)
+        if satellite is None or not topics:
+            return
+        logger.debug(f"satellite {name}: checking {len(topics)} retained topic(s) for clean-up")
+        for topic in sorted(topics):
+            self._cleanup(satellite, topic)
+
+    def _cleanup(self, satellite: _Satellite, topic: str) -> None:
         """Delete a retained discovery or state topic that no grant expects (US-009, FR-9).
 
-        Only retained, non-empty messages count: the bridge's own live echoes and the echo of a deletion never lead
-        to another publish, so there is no loop. Expected topics are never touched. When the deleted discovery topic
-        belongs to an entity the plan has under another component (a component change), that entity's current
-        config and state are published again, because the deletion removes the entity in the satellite.
+        Only retained, non-empty messages become candidates: the bridge's own live echoes and the echo of a deletion
+        never lead to another publish, so there is no loop. Expected topics are never touched. When the deleted
+        discovery topic belongs to an entity the plan has under another component (a component change), that
+        entity's current config and state are published again, because the deletion removes the entity in the
+        satellite.
 
         Args:
             satellite: The satellite.
-            message: A message on ``discovery/#`` or ``state/#``.
+            topic: A retained, non-empty topic below ``discovery/`` or ``state/``.
         """
         plan = satellite.plan
-        if plan is None or not message.retained or not message.payload:
+        if plan is None:
             return
-        topic = message.topic
         is_discovery = topic.startswith(satellite.root.discovery_prefix + "/")
         expected = plan.expected_discovery_topics if is_discovery else plan.expected_state_topics
         if topic in expected:

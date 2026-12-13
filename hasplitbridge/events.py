@@ -123,6 +123,20 @@ class RetryDue:
 
 
 @dataclass(frozen=True)
+class CleanupCandidates:
+    """Retained discovery or state topics of a satellite are waiting to be checked for clean-up.
+
+    The topics themselves are collected by the runner (deduplicated, bounded); at most one event per satellite is
+    queued at a time.
+
+    Attributes:
+        satellite: Satellite name.
+    """
+
+    satellite: str
+
+
+@dataclass(frozen=True)
 class StatsDue:
     """The statistics interval elapsed: log the traffic counters and schedule the next interval."""
 
@@ -142,6 +156,7 @@ type Event = (
     | MqttMessageReceived
     | SatelliteStatus
     | RetryDue
+    | CleanupCandidates
     | StatsDue
     | Stop
 )

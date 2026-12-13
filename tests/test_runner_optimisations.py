@@ -10,6 +10,7 @@ from hasplitbridge.hamodel import EntitySnapshot
 from hasplitbridge.mapping import grant_discovery_messages
 from hasplitbridge.mapping_types import GrantPlan
 from hasplitbridge.mapping_types import Message
+from hasplitbridge.runner import RunnerOptions
 from tests.mapping_fixtures import grant
 from tests.runner_fakes import Harness
 from tests.runner_fakes import bridge_config
@@ -29,8 +30,11 @@ SENSOR_CONFIG = f"{ROOT}/discovery/sensor/hasplitbridge_example_sensor_example_t
 LEFTOVER = f"{ROOT}/discovery/switch/hasplitbridge_example_switch_example_gone/config"
 
 
-def make() -> Harness:
+def make(options: RunnerOptions | None = None) -> Harness:
     """Create a booted harness: one satellite with a light and a read-only sensor, echoing broker.
+
+    Args:
+        options: Runner options.
 
     Returns:
         The harness.
@@ -40,7 +44,7 @@ def make() -> Harness:
         state(LIGHT, "on", brightness=120, supported_color_modes=["brightness"]),
         state(SENSOR, "21.5", unit_of_measurement="°C"),
     )
-    harness = make_harness(bridge_config(satellite), data)
+    harness = make_harness(bridge_config(satellite), data, options=options)
     harness.brokers["example"].echo = True
     harness.boot()
     return harness
@@ -158,6 +162,75 @@ def test_a_reconnect_inside_the_window_extends_it() -> None:
     harness.runner.submit(last[1])
     harness.pump()
     assert DISCOVERY not in broker.subscriptions
+
+
+def leftovers(count: int) -> list[str]:
+    """Build retained discovery topics that no grant expects.
+
+    Args:
+        count: How many.
+
+    Returns:
+        The topics.
+    """
+    return [f"{ROOT}/discovery/switch/hasplitbridge_example_switch_gone_{index}/config" for index in range(count)]
+
+
+def test_a_retained_burst_larger_than_the_queue_budget_is_cleaned_up_completely(logs: list[str]) -> None:
+    harness = make(RunnerOptions(satellite_queue_budget=5))
+    broker = harness.brokers["example"]
+    topics = leftovers(40)
+    for topic in topics:
+        broker.retained[topic] = "{}"
+    broker.deliver_retained()
+    harness.pump()
+    assert not set(topics) & broker.retained.keys()
+    assert harness.runner.dropped_messages("example") == 0
+    assert not any("dropped" in line for line in logs)
+
+
+def test_a_burst_is_signalled_once_and_duplicates_are_cleaned_once() -> None:
+    harness = make()
+    broker = harness.brokers["example"]
+    for topic in leftovers(3):
+        broker.retained[topic] = "{}"
+    broker.deliver_retained()
+    broker.deliver_retained()
+    assert harness.runner.process_pending() == 1
+    assert sum(1 for topic, payload in broker.publishes if topic in leftovers(3) and payload == "") == 3
+
+
+def test_a_later_batch_signals_the_worker_again() -> None:
+    harness = make()
+    broker = harness.brokers["example"]
+    first, second = leftovers(2)
+    broker.inject(first, "{}", retained=True)
+    harness.pump()
+    broker.inject(second, "{}", retained=True)
+    harness.pump()
+    assert first not in broker.retained and second not in broker.retained
+    assert [topic for topic, payload in broker.publishes if payload == ""] == [first, second]
+
+
+def test_candidates_beyond_their_budget_are_dropped_and_counted(logs: list[str]) -> None:
+    harness = make(RunnerOptions(cleanup_candidate_budget=3))
+    broker = harness.brokers["example"]
+    topics = leftovers(5)
+    for topic in topics:
+        broker.inject(topic, "{}", retained=True)
+    harness.pump()
+    assert harness.runner.dropped_messages("example") == 2
+    assert sum(1 for topic, payload in broker.publishes if topic in topics and payload == "") == 3
+    assert any("dropped" in line for line in logs)
+
+
+def test_expected_retained_topics_are_never_deleted() -> None:
+    harness = make()
+    broker = harness.brokers["example"]
+    broker.deliver_retained()
+    harness.pump()
+    assert SENSOR_CONFIG in broker.retained
+    assert not [topic for topic, payload in broker.publishes if payload == ""]
 
 
 # ---- unchanged discovery ------------------------------------------------------------------------------------------
