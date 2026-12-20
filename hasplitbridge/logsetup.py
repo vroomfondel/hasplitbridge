@@ -158,8 +158,9 @@ class _InterceptHandler(logging.Handler):
         """
         level = record.levelname if record.levelname in _FORWARDED_LEVELS else "INFO"
         text = record.getMessage()
-        if record.exc_info is not None and record.exc_info[1] is not None:
-            text += f" [{type(record.exc_info[1]).__name__}: {record.exc_info[1]}]"
+        exc_info = record.exc_info
+        if isinstance(exc_info, tuple) and exc_info[1] is not None:
+            text += f" [{type(exc_info[1]).__name__}: {exc_info[1]}]"
         logger.log(level, "{}: {}", record.name, text)
 
 
