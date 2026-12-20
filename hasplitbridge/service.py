@@ -134,6 +134,7 @@ def run_service(
         satellite_queue_budget=settings.satellite_queue_budget,
         stats_interval_seconds=settings.stats_interval_seconds,
         cleanup_window_seconds=settings.cleanup_window_seconds,
+        startup_timeout_seconds=settings.ha_startup_timeout_seconds,
     )
     runner = build_runner(bridge, main if main is not None else HaLink(ha), brokers, broker_link, options)
 

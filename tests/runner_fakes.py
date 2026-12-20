@@ -175,6 +175,10 @@ class FakeMain:
         self.call_error: MainLinkError | None = None
         self.registry_error: MainLinkError | None = None
         self.during_load: Callable[[], None] | None = None
+        self.running = True
+        self.run_checks = 0
+        self.becomes_running_after: int | None = None
+        self.load_error: MainLinkError | None = None
 
     def set_handlers(self, handlers: MainLinkHandlers) -> None:
         """Store the handlers.
@@ -200,15 +204,31 @@ class FakeMain:
         """Count a subscription round."""
         self.subscriptions += 1
 
+    def core_running(self) -> bool:
+        """Report the run state; it turns True after ``becomes_running_after`` checks if that is set.
+
+        Returns:
+            True once the fake main instance has finished starting.
+        """
+        self.run_checks += 1
+        if self.becomes_running_after is not None and self.run_checks > self.becomes_running_after:
+            self.running = True
+        return self.running
+
     def load(self) -> MainInstanceData:
-        """Return the prepared data.
+        """Return the prepared data, flagged as read while starting if the fake is not running.
 
         Returns:
             The data.
+
+        Raises:
+            MainLinkError: If an error was scheduled.
         """
+        if self.load_error is not None:
+            raise self.load_error
         if self.during_load is not None:
             self.during_load()
-        return self.data
+        return self.data.model_copy(update={"running": self.running})
 
     def load_registries(self) -> Registries:
         """Return the prepared registries.
@@ -271,6 +291,12 @@ class FakeMain:
         """Deliver a registry event."""
         assert self.handlers is not None
         self.handlers.on_registry_changed()
+
+    def emit_core_started(self) -> None:
+        """Deliver ``homeassistant_started`` and mark the fake as running."""
+        assert self.handlers is not None
+        self.running = True
+        self.handlers.on_core_started()
 
     def drop(self) -> None:
         """Lose the connection unexpectedly."""

@@ -51,6 +51,11 @@ class RegistryChanged:
 
 
 @dataclass(frozen=True)
+class CoreStarted:
+    """The main instance finished its start-up (``homeassistant_started``)."""
+
+
+@dataclass(frozen=True)
 class BrokerConnected:
     """A satellite broker connection was established.
 
@@ -151,6 +156,7 @@ type Event = (
     | HaDisconnected
     | StateChanged
     | RegistryChanged
+    | CoreStarted
     | BrokerConnected
     | BrokerDisconnected
     | MqttMessageReceived

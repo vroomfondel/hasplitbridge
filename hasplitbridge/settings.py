@@ -186,6 +186,8 @@ class Settings(BaseSettings):
         stats_interval_seconds: Seconds between two statistics lines of the traffic counters; 0 turns them off.
         cleanup_window_seconds: Seconds the discovery and state topics stay subscribed after each broker connect to
             clean up retained leftovers.
+        ha_startup_timeout_seconds: Seconds to wait after a connect for the main instance to finish starting before
+            reading it anyway; 0 does not wait.
     """
 
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX, extra="ignore", frozen=True)
@@ -202,6 +204,7 @@ class Settings(BaseSettings):
     satellite_queue_budget: Annotated[int, Field(ge=1)] = 1000
     stats_interval_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 300.0
     cleanup_window_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 30.0
+    ha_startup_timeout_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 600.0
 
     def _lookup(self, name: str, environ: Mapping[str, str]) -> str | None:
         """Resolve one value by the fixed precedence (variable, ``_FILE`` variable, secrets-dir file).

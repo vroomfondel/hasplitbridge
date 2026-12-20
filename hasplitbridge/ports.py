@@ -67,6 +67,7 @@ class MainLinkHandlers:
         wants_entity: Whether an entity id is of interest (granted); the adapter skips validating and reporting
             the state of every other entity and never logs its id (FR-1).
         on_state_event: A ``state_changed`` event arrived, of ANY entity, before filtering (traffic statistics).
+        on_core_started: The main instance reported ``homeassistant_started`` (its start-up is finished).
     """
 
     on_state_changed: Callable[[StateChange], None]
@@ -74,6 +75,7 @@ class MainLinkHandlers:
     on_disconnected: Callable[[str], None]
     wants_entity: Callable[[str], bool] = accept_all_entities
     on_state_event: Callable[[], None] = ignore_event
+    on_core_started: Callable[[], None] = ignore_event
 
 
 class MainInstancePort(Protocol):
@@ -100,6 +102,17 @@ class MainInstancePort(Protocol):
 
         Raises:
             MainLinkError: If a subscription fails.
+        """
+        ...
+
+    def core_running(self) -> bool:
+        """Ask whether the main instance has finished starting.
+
+        Returns:
+            True if it runs (or does not report a run state), False while it is still starting.
+
+        Raises:
+            MainLinkError: If the request fails.
         """
         ...
 

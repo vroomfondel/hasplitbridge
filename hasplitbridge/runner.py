@@ -62,6 +62,7 @@ from hasplitbridge.commands import render_text
 from hasplitbridge.events import BrokerConnected
 from hasplitbridge.events import BrokerDisconnected
 from hasplitbridge.events import CleanupCandidates
+from hasplitbridge.events import CoreStarted
 from hasplitbridge.events import Event
 from hasplitbridge.events import HaConnected
 from hasplitbridge.events import HaDisconnected
@@ -188,6 +189,9 @@ class RunnerOptions:
             receive the echo of every own publish.
         cleanup_candidate_budget: Maximum retained topics of ONE satellite waiting to be checked for clean-up;
             further ones are dropped and counted.
+        startup_timeout_seconds: How long a connect waits for the main instance to finish starting before it reads
+            it anyway; 0 does not wait.
+        startup_poll_seconds: Seconds between two run-state checks while waiting.
     """
 
     birth_debounce_seconds: float = 30.0
@@ -200,6 +204,8 @@ class RunnerOptions:
     stats_interval_seconds: float = 300.0
     cleanup_window_seconds: float = 30.0
     cleanup_candidate_budget: int = 50_000
+    startup_timeout_seconds: float = 600.0
+    startup_poll_seconds: float = 5.0
 
 
 class _TimerScheduler:
@@ -356,6 +362,7 @@ class Runner:
         self._connector: threading.Thread | None = None
         # Shared with the callback threads, under the lock.
         self._pending_lock = threading.Lock()
+        self._registry_event_queued = False
         self._pending: dict[str, int] = {sat.satellite: 0 for sat in config.satellites}
         self._dropped: dict[str, int] = {sat.satellite: 0 for sat in config.satellites}
         self._candidates: dict[str, set[str]] = {sat.satellite: set() for sat in config.satellites}
@@ -379,6 +386,8 @@ class Runner:
         self._registry_attempt = 0
         self._guards: dict[str, GuardReason | None] = {}
         self._buffered: dict[str, StateChange] = {}
+        self._read_complete = True
+        self._core_started_seen = False
         self._limiter = CommandRateLimiter()
         self._presence_limiter: RateLimitRegistry[tuple[str, str]] = RateLimitRegistry()
         self._traffic = TrafficCounters()
@@ -393,7 +402,8 @@ class Runner:
         main.set_handlers(
             MainLinkHandlers(
                 on_state_changed=self._on_main_state_changed,
-                on_registry_changed=lambda: self.submit(RegistryChanged()),
+                on_registry_changed=self._on_main_registry_changed,
+                on_core_started=lambda: self.submit(CoreStarted()),
                 on_disconnected=self._on_main_lost,
                 wants_entity=self._granted.__contains__,
                 on_state_event=lambda: self._traffic.add(Metric.state_events),
@@ -521,6 +531,17 @@ class Runner:
         if change.entity_id in self._granted:
             self._traffic.add(Metric.granted_state_events)
             self.submit(StateChanged(change))
+
+    def _on_main_registry_changed(self) -> None:
+        """Handle a registry event on the reader thread: at most one reload request waits in the queue.
+
+        A burst of registry events (start-up of the main instance) would otherwise queue one blocking reload per event.
+        """
+        with self._pending_lock:
+            if self._registry_event_queued:
+                return
+            self._registry_event_queued = True
+        self.submit(RegistryChanged())
 
     def _on_main_lost(self, reason: str) -> None:
         """Handle the loss of the main connection on the reader thread.
@@ -709,6 +730,8 @@ class Runner:
         try:
             self._main.connect()
             self._main.subscribe()
+            if not self._wait_until_running():
+                raise MainLinkError("stopped while waiting for the main instance to start")
             data = self._main.load()
         except MainLinkError as exc:
             logger.warning(f"main instance not reachable: {describe_error(exc)}")
@@ -720,6 +743,41 @@ class Runner:
         self._guarded(self._main.close)
         self.submit(HaDisconnected("connection attempt failed"))
         return False
+
+    def _wait_until_running(self) -> bool:
+        """Wait, up to the start-up timeout, until the main instance reports that its start-up is finished.
+
+        Reading earlier would find only the entities of the integrations loaded so far. On a timeout the read goes
+        ahead anyway and the event ``homeassistant_started`` triggers a new read later.
+
+        Returns:
+            False if the runner was asked to stop meanwhile, True otherwise.
+
+        Raises:
+            MainLinkError: If asking for the run state fails.
+        """
+        timeout = self._options.startup_timeout_seconds
+        poll = max(self._options.startup_poll_seconds, 0.001)
+        polls = int(timeout / poll)
+        waited = 0.0
+        for attempt in range(polls + 1):
+            if self._main.core_running():
+                if attempt:
+                    logger.info(f"main instance finished starting after about {waited:.0f} s")
+                return True
+            if attempt == polls:
+                break
+            if attempt == 0:
+                logger.info(f"main instance is still starting; waiting up to {timeout:.0f} s before reading it")
+            if self._wait(poll):
+                return False
+            waited += poll
+        if timeout > 0:
+            logger.warning(
+                f"main instance still starting after {timeout:.0f} s; reading it anyway, "
+                "it is read again when it reports homeassistant_started"
+            )
+        return True
 
     def connect_main_with_backoff(self) -> bool:
         """Retry :meth:`connect_main` with growing waits until it succeeds or a stop is requested.
@@ -781,6 +839,8 @@ class Runner:
                 self._on_state_changed(change)
             case RegistryChanged():
                 self._on_registry_changed()
+            case CoreStarted():
+                self._on_core_started()
             case BrokerConnected(satellite=name):
                 self._on_broker_connected(name)
             case BrokerDisconnected(satellite=name):
@@ -894,7 +954,14 @@ class Runner:
         self._main_connected = True
         self._unit = data.temperature_unit
         states = data.snapshots()
+        previous = self._snapshots
         self._snapshots = {entity_id: states[entity_id] for entity_id in sorted(self._granted) if entity_id in states}
+        self._read_complete = data.running
+        if not data.running:
+            # Keep what was known before the restart of the main instance instead of showing it as unavailable.
+            for entity_id in sorted(self._granted - self._snapshots.keys()):
+                if entity_id in previous:
+                    self._snapshots[entity_id] = previous[entity_id]
         self._last_available.update(
             {entity_id: snapshot for entity_id, snapshot in self._snapshots.items() if is_available(snapshot)}
         )
@@ -915,6 +982,10 @@ class Runner:
         self._for_each(lambda satellite: self._replan(satellite, full=True), "planning")
         self._for_each(self._ensure_subscribed, "subscribing")
         logger.info(f"main instance connected: {len(self._snapshots)} of {len(self._granted)} granted entities found")
+        if not data.running:
+            logger.warning("main instance was still starting when it was read; reading it again once it has started")
+            if self._core_started_seen:
+                self._on_core_started()
         if self._registry_reload_pending:
             self._registry_reload_pending = False
             self._reload_registries()
@@ -927,6 +998,7 @@ class Runner:
         """
         was_connected = self._main_connected
         self._main_connected = False
+        self._core_started_seen = False
         self._buffered.clear()
         if not was_connected:
             return
@@ -1023,8 +1095,30 @@ class Runner:
             self._reclassify((entity_id,))
         self._for_each(lambda satellite: self._publish_entity(satellite, entity_id), "publishing a state")
 
+    def _on_core_started(self) -> None:
+        """Read the main instance again if it was read while it was still starting, and reconcile every satellite.
+
+        Without a connection the event is remembered and acted on when the read arrives.
+        """
+        if not self._main_connected:
+            self._core_started_seen = True
+            return
+        if self._read_complete:
+            return
+        logger.info("main instance reported homeassistant_started; reading it again")
+        try:
+            data = self._main.load()
+        except MainLinkError as exc:
+            delay = self._options.startup_poll_seconds
+            logger.warning(f"main instance could not be read again ({describe_error(exc)}); retrying in {delay:.0f} s")
+            self._schedule(delay, CoreStarted())
+            return
+        self._on_ha_connected(data.model_copy(update={"running": True}))
+
     def _on_registry_changed(self) -> None:
         """Reload the registries and rebuild the affected plans (FR-21); remember it if the main instance is down."""
+        with self._pending_lock:
+            self._registry_event_queued = False
         self._traffic.add(Metric.registry_events)
         logger.debug("registry change of the main instance received")
         if not self._main_connected:

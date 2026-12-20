@@ -195,3 +195,12 @@ def test_the_cleanup_window_defaults_to_thirty_seconds_and_must_be_positive(monk
     monkeypatch.setenv("HASPLITBRIDGE_CLEANUP_WINDOW_SECONDS", "0")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_the_startup_timeout_defaults_to_ten_minutes_and_may_be_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().ha_startup_timeout_seconds == 600.0
+    monkeypatch.setenv("HASPLITBRIDGE_HA_STARTUP_TIMEOUT_SECONDS", "0")
+    assert Settings().ha_startup_timeout_seconds == 0.0
+    monkeypatch.setenv("HASPLITBRIDGE_HA_STARTUP_TIMEOUT_SECONDS", "-1")
+    with pytest.raises(ValueError):
+        Settings()

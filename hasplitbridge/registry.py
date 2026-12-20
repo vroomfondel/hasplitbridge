@@ -215,6 +215,8 @@ class MainInstanceData(BaseModel):
         states: The state of every entity (malformed states are already dropped by the adapter).
         registries: The registries.
         temperature_unit: Temperature unit of the main instance.
+        running: Whether the main instance had finished starting when it was read; False means integrations may
+            still be loading and entities can be missing.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -222,6 +224,7 @@ class MainInstanceData(BaseModel):
     states: tuple[EntitySnapshot, ...]
     registries: Registries
     temperature_unit: TemperatureUnit
+    running: bool = True
 
     def snapshots(self) -> Mapping[str, EntitySnapshot]:
         """Index the states by entity id.

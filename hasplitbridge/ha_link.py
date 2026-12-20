@@ -50,6 +50,12 @@ type LinkFactory = Callable[[HaCredentials], MainInstancePort]
 EVENT_STATE_CHANGED = "state_changed"
 """Event type of a state change."""
 
+EVENT_CORE_STARTED = "homeassistant_started"
+"""Event type fired once when the start-up of Home Assistant is finished."""
+
+CORE_STATE_RUNNING = "RUNNING"
+"""Value of ``state`` in the core configuration once the start-up is finished."""
+
 REGISTRY_EVENT_TYPES: tuple[str, ...] = (
     "entity_registry_updated",
     "device_registry_updated",
@@ -183,9 +189,48 @@ class HaLink:
             self._client.subscribe_events(self._on_state_event, EVENT_STATE_CHANGED)
             for event_type in REGISTRY_EVENT_TYPES:
                 self._client.subscribe_events(self._on_registry_event, event_type)
+            self._client.subscribe_events(self._on_core_started_event, EVENT_CORE_STARTED)
         except HassError as exc:
             raise self._error(exc) from exc
-        logger.debug(f"main instance: subscribed to {', '.join((EVENT_STATE_CHANGED, *REGISTRY_EVENT_TYPES))}")
+        events = (EVENT_STATE_CHANGED, *REGISTRY_EVENT_TYPES, EVENT_CORE_STARTED)
+        logger.debug(f"main instance: subscribed to {', '.join(events)}")
+
+    def _on_core_started_event(self, event: JsonObject) -> None:
+        """Library callback (reader thread): the main instance finished starting.
+
+        Args:
+            event: The event object (unused).
+        """
+        del event
+        if self._handlers is not None:
+            self._handlers.on_core_started()
+
+    @staticmethod
+    def _is_running(configuration: JsonObject) -> bool:
+        """Read the run state from the core configuration.
+
+        Args:
+            configuration: Result of ``get_config``.
+
+        Returns:
+            False while the reported state is not ``RUNNING``; True if it is, or if none is reported.
+        """
+        state = configuration.get("state")
+        return not isinstance(state, str) or state == CORE_STATE_RUNNING
+
+    def core_running(self) -> bool:
+        """Ask whether the main instance has finished starting.
+
+        Returns:
+            True if it runs (or does not report a run state), False while it is still starting.
+
+        Raises:
+            MainLinkError: If the request fails.
+        """
+        try:
+            return self._is_running(self._client.get_config())
+        except HassError as exc:
+            raise self._error(exc) from exc
 
     def _on_state_event(self, event: JsonObject) -> None:
         """Library callback (reader thread): validate a ``state_changed`` event and pass it on.
@@ -256,6 +301,9 @@ class HaLink:
         if malformed:
             logger.warning(f"{malformed} malformed state(s) of the main instance dropped")
         unit = self._unit(configuration)
+        running = self._is_running(configuration)
+        if not running:
+            logger.warning("main instance is still starting; the read may lack entities")
         version = configuration.get("version")
         logger.info(
             f"main instance read in {self._monotonic() - started:.1f} s: Home Assistant "
@@ -263,7 +311,7 @@ class HaLink:
             f"{len(registries.entities)} registry entities, {len(registries.devices)} devices, "
             f"{len(registries.areas)} areas, {len(registries.labels)} labels, temperature unit {unit.value}"
         )
-        return MainInstanceData(states=tuple(states), registries=registries, temperature_unit=unit)
+        return MainInstanceData(states=tuple(states), registries=registries, temperature_unit=unit, running=running)
 
     def _unit(self, configuration: JsonObject) -> TemperatureUnit:
         """Read the temperature unit from the core configuration.

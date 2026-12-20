@@ -38,6 +38,7 @@ class Collector:
         """Create empty queues."""
         self.states: Queue[StateChange] = Queue()
         self.registry: Queue[bool] = Queue()
+        self.started: Queue[bool] = Queue()
         self.disconnects: Queue[str] = Queue()
         self.threads: list[str] = []
 
@@ -56,6 +57,7 @@ class Collector:
             on_state_changed=on_state,
             on_registry_changed=lambda: self.registry.put(True),
             on_disconnected=self.disconnects.put,
+            on_core_started=lambda: self.started.put(True),
         )
 
 
@@ -168,6 +170,41 @@ def test_registry_events_notify_the_handler(server: FakeHomeAssistant, event_typ
         assert server.wait_for_subscriptions(4)
         server.push(event_type, {"data": {"action": "update"}})
         assert collector.registry.get(timeout=5)
+    finally:
+        link.close()
+
+
+def test_the_core_started_event_notifies_the_handler(server: FakeHomeAssistant) -> None:
+    collector = Collector()
+    link = make_link(server, collector=collector)
+    link.connect()
+    try:
+        link.subscribe()
+        assert server.wait_for_subscriptions(6)
+        server.push("homeassistant_started", {})
+        assert collector.started.get(timeout=5)
+    finally:
+        link.close()
+
+
+@pytest.mark.parametrize(
+    ("configuration", "running"),
+    [
+        ({"state": "RUNNING"}, True),
+        ({"state": "NOT_RUNNING"}, False),
+        ({"state": "STARTING"}, False),
+        ({}, True),
+    ],
+)
+def test_the_run_state_comes_from_the_core_configuration(
+    server: FakeHomeAssistant, configuration: JsonDict, running: bool
+) -> None:
+    server.config = {"unit_system": {"temperature": "°C"}, **configuration}
+    link = make_link(server)
+    link.connect()
+    try:
+        assert link.core_running() is running
+        assert link.load().running is running
     finally:
         link.close()
 
