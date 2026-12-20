@@ -66,7 +66,7 @@ def test_the_read_waits_until_the_main_instance_is_running() -> None:
     assert broker.retained[BRIDGE_STATUS] == "online"
 
 
-def test_a_timeout_reads_anyway_and_homeassistant_started_reconciles_completely(logs: list[str]) -> None:
+def test_a_timeout_reads_anyway_and_core_config_updated_reconciles_completely(logs: list[str]) -> None:
     harness = make()
     harness.boot()
     assert harness.waits == [5.0, 5.0, 5.0, 5.0]
@@ -83,7 +83,7 @@ def test_a_timeout_reads_anyway_and_homeassistant_started_reconciles_completely(
     assert broker.retained[BRIDGE_STATUS] == "online"
 
 
-def test_homeassistant_started_after_a_complete_read_does_not_read_again() -> None:
+def test_core_config_updated_after_a_complete_read_does_not_read_again() -> None:
     harness = make()
     harness.main.running = True
     harness.main.data = complete_data()
@@ -94,7 +94,7 @@ def test_homeassistant_started_after_a_complete_read_does_not_read_again() -> No
     assert harness.brokers["example"].publishes == []
 
 
-def test_homeassistant_started_before_the_read_is_handled_is_not_lost() -> None:
+def test_core_config_updated_before_the_read_is_handled_is_not_lost() -> None:
     harness = make()
     harness.main.becomes_running_after = None
     harness.runner.start_links()
@@ -103,6 +103,24 @@ def test_homeassistant_started_before_the_read_is_handled_is_not_lost() -> None:
     harness.main.emit_core_started()
     harness.pump()
     assert harness.runner.snapshot_ids == {SWITCH, SENSOR, LIGHT}
+
+
+def test_core_config_updated_while_still_starting_keeps_waiting_for_the_next_one() -> None:
+    harness = make()
+    harness.boot()
+    harness.main.data = complete_data()
+    harness.clear_publishes()
+    harness.main.emit_core_started(running=False)
+    harness.pump()
+    assert harness.runner.snapshot_ids == {SWITCH}
+    assert harness.brokers["example"].publishes == []
+    harness.main.emit_core_started()
+    harness.pump()
+    assert harness.runner.snapshot_ids == {SWITCH, SENSOR, LIGHT}
+    harness.clear_publishes()
+    harness.main.emit_core_started()
+    harness.pump()
+    assert harness.brokers["example"].publishes == []
 
 
 def test_a_failed_second_read_is_retried() -> None:

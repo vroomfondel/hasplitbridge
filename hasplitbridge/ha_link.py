@@ -50,8 +50,11 @@ type LinkFactory = Callable[[HaCredentials], MainInstancePort]
 EVENT_STATE_CHANGED = "state_changed"
 """Event type of a state change."""
 
-EVENT_CORE_STARTED = "homeassistant_started"
-"""Event type fired once when the start-up of Home Assistant is finished."""
+EVENT_CORE_CONFIG_UPDATED = "core_config_updated"
+"""Event type fired when the core configuration changes and right after the run state becomes ``RUNNING``.
+
+``homeassistant_started`` is refused for users without administrator rights.
+"""
 
 CORE_STATE_RUNNING = "RUNNING"
 """Value of ``state`` in the core configuration once the start-up is finished."""
@@ -189,14 +192,14 @@ class HaLink:
             self._client.subscribe_events(self._on_state_event, EVENT_STATE_CHANGED)
             for event_type in REGISTRY_EVENT_TYPES:
                 self._client.subscribe_events(self._on_registry_event, event_type)
-            self._client.subscribe_events(self._on_core_started_event, EVENT_CORE_STARTED)
+            self._client.subscribe_events(self._on_core_started_event, EVENT_CORE_CONFIG_UPDATED)
         except HassError as exc:
             raise self._error(exc) from exc
-        events = (EVENT_STATE_CHANGED, *REGISTRY_EVENT_TYPES, EVENT_CORE_STARTED)
+        events = (EVENT_STATE_CHANGED, *REGISTRY_EVENT_TYPES, EVENT_CORE_CONFIG_UPDATED)
         logger.debug(f"main instance: subscribed to {', '.join(events)}")
 
     def _on_core_started_event(self, event: JsonObject) -> None:
-        """Library callback (reader thread): the main instance finished starting.
+        """Library callback (reader thread): the core configuration changed, the start-up may be finished.
 
         Args:
             event: The event object (unused).

@@ -292,10 +292,14 @@ class FakeMain:
         assert self.handlers is not None
         self.handlers.on_registry_changed()
 
-    def emit_core_started(self) -> None:
-        """Deliver ``homeassistant_started`` and mark the fake as running."""
+    def emit_core_started(self, running: bool = True) -> None:
+        """Deliver ``core_config_updated``.
+
+        Args:
+            running: Run state the fake reports from now on.
+        """
         assert self.handlers is not None
-        self.running = True
+        self.running = running
         self.handlers.on_core_started()
 
     def drop(self) -> None:

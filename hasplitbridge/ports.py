@@ -67,7 +67,7 @@ class MainLinkHandlers:
         wants_entity: Whether an entity id is of interest (granted); the adapter skips validating and reporting
             the state of every other entity and never logs its id (FR-1).
         on_state_event: A ``state_changed`` event arrived, of ANY entity, before filtering (traffic statistics).
-        on_core_started: The main instance reported ``homeassistant_started`` (its start-up is finished).
+        on_core_started: The main instance reported ``core_config_updated``; its start-up may be finished.
     """
 
     on_state_changed: Callable[[StateChange], None]

@@ -748,7 +748,7 @@ class Runner:
         """Wait, up to the start-up timeout, until the main instance reports that its start-up is finished.
 
         Reading earlier would find only the entities of the integrations loaded so far. On a timeout the read goes
-        ahead anyway and the event ``homeassistant_started`` triggers a new read later.
+        ahead anyway and the event ``core_config_updated`` triggers a new read later.
 
         Returns:
             False if the runner was asked to stop meanwhile, True otherwise.
@@ -775,7 +775,7 @@ class Runner:
         if timeout > 0:
             logger.warning(
                 f"main instance still starting after {timeout:.0f} s; reading it anyway, "
-                "it is read again when it reports homeassistant_started"
+                "it is read again when it reports that it runs"
             )
         return True
 
@@ -985,6 +985,7 @@ class Runner:
         if not data.running:
             logger.warning("main instance was still starting when it was read; reading it again once it has started")
             if self._core_started_seen:
+                self._core_started_seen = False
                 self._on_core_started()
         if self._registry_reload_pending:
             self._registry_reload_pending = False
@@ -1105,15 +1106,18 @@ class Runner:
             return
         if self._read_complete:
             return
-        logger.info("main instance reported homeassistant_started; reading it again")
         try:
+            if not self._main.core_running():
+                logger.debug("core configuration change of the main instance received; it is still starting")
+                return
+            logger.info("main instance finished starting; reading it again")
             data = self._main.load()
         except MainLinkError as exc:
             delay = self._options.startup_poll_seconds
             logger.warning(f"main instance could not be read again ({describe_error(exc)}); retrying in {delay:.0f} s")
             self._schedule(delay, CoreStarted())
             return
-        self._on_ha_connected(data.model_copy(update={"running": True}))
+        self._on_ha_connected(data)
 
     def _on_registry_changed(self) -> None:
         """Reload the registries and rebuild the affected plans (FR-21); remember it if the main instance is down."""

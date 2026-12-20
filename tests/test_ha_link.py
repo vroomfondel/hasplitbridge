@@ -181,7 +181,7 @@ def test_the_core_started_event_notifies_the_handler(server: FakeHomeAssistant) 
     try:
         link.subscribe()
         assert server.wait_for_subscriptions(6)
-        server.push("homeassistant_started", {})
+        server.push("core_config_updated", {})
         assert collector.started.get(timeout=5)
     finally:
         link.close()

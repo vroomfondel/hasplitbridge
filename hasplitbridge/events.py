@@ -52,7 +52,7 @@ class RegistryChanged:
 
 @dataclass(frozen=True)
 class CoreStarted:
-    """The main instance finished its start-up (``homeassistant_started``)."""
+    """The main instance reported ``core_config_updated``; its start-up may be finished."""
 
 
 @dataclass(frozen=True)
